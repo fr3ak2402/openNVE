@@ -501,6 +501,33 @@ class Hdf5Reader(RecordingReader):
         return EventWindow(camera=self.name, start_t=start_t, end_t=start_t + duration_us, width=self.width,
                            height=self.height, polarity_events=events, output_config=self.output_config)
 
+    def _event_t(self, index: int) -> int:
+        """File time of the event with this index (one event read)."""
+        if self._sorted_events is not None:
+            return int(self._sorted_events["t"][index])
+        return int(self._convert(self.source.read(index, index + 1))["t"][0])
+
+    def _file_time_range(self) -> tuple[int, int]:
+        total = len(self.source)
+        if total == 0:
+            raise ValueError(f"{self.path}: no events")
+        return self._event_t(0), self._event_t(total - 1)
+
+    def _seek_file(self, t: int) -> None:
+        """Binary search for the first event at or after t (the file is sorted by time)."""
+        if self._sorted_events is not None:
+            self._position = int(np.searchsorted(self._sorted_events["t"], t, side="left"))
+        else:
+            low, high = 0, len(self.source)
+            while low < high:
+                middle = (low + high) // 2
+                if self._event_t(middle) < t:
+                    low = middle + 1
+                else:
+                    high = middle
+            self._position = low
+        self._last_t = None
+
     def _next_chunk(self):
         total = len(self.source)
         if self._position >= total:

@@ -56,6 +56,8 @@ Column names are case-insensitive, with these aliases:
 
 ### Time stamps
 
+`time_range()` gives the first and last event time, and `seek(t_us)` jumps to a time, forwards or backwards (in the time base of `read()`). HDF5 files answer both at once: `seek()` does a binary search over the time stamps, so it is instant also in files with billions of events. The file must be sorted by time, or opened with `sort=True`.
+
 openNVE works with integer microseconds. `time_unit="auto"` (default) uses the unit from the attributes of the dataset (`units` / `unit` / `time_unit`, for instance `"us"`, `"ms"`, `"s"`), else microseconds for integer time stamps and seconds for floating point time stamps. Set it explicitly with `time_unit="us"`, `"ms"`, `"s"` or `"ns"`. A `t_offset` dataset (DSEC) is added to all time stamps. `zero_time=True` lets the time stamps start at 0.
 
 The events must be sorted by time. Unsorted files raise an error; `sort=True` sorts them (the whole file is loaded into memory).
@@ -103,7 +105,7 @@ The source step `recording` (or `hdf5`) reads HDF5 files, with the same paramete
 | `open_hdf5(path, config=None, *, config_path=None, name=None, **options) -> Hdf5Reader` | Opens a file. Options: `dataset`, `columns`, `time_unit`, `width`, `height`, `labels`, `chunk_events` (default 1 000 000), `sort`, `speed` (1.0 = real time), `zero_time`, `filter`, `output`, `window` |
 | `read_hdf5(path, **options)` | All events at once (fields `t, x, y, on` and `l`) |
 | `open_recording(path, config=None, **options)` | `.raw` or HDF5, chosen by the file type |
-| `Hdf5Reader` | Like `RawReader`: `events()`, `read()`, `windows()`, `read_windows()`, `frames()`, `frame_sets()`, `read_all()`, `info()`, `speed`, `width`, `height`, `has_labels`, `time_unit`, `event_count` |
+| `Hdf5Reader` | Like `RawReader`: `events()`, `read()`, `windows()`, `read_windows()`, `frames()`, `frame_sets()`, `read_all()`, `time_range()`, `seek(t_us)`, `info()`, `speed`, `width`, `height`, `has_labels`, `time_unit`, `event_count` |
 | `write_hdf5(path, events, *, mode="w", group="events", width=None, height=None, compression="gzip", attrs=None)` | Writes events |
 | `Hdf5Writer(path, ...)` | `write(events)`, `flush()`, `close()`, `count`; context manager |
 
