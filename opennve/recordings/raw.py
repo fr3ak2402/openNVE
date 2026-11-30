@@ -446,6 +446,7 @@ class RawReader(RecordingReader):
         self._file.seek(self.header.data_offset)
         self._decoder = _make_decoder(self.header)
         self._remainder = b""
+        self._time_range: typing.Optional[tuple[int, int]] = None
         super().__init__(
             path, config, name=name, filter=filter, output=output, window=window, speed=speed, zero_time=zero_time
         )
@@ -491,6 +492,40 @@ class RawReader(RecordingReader):
         self._remainder = data[usable:]
         words = np.frombuffer(data[:usable], dtype=word_type)
         return self._decoder.decode(words)
+
+    def _file_time_range(self) -> tuple[int, int]:
+        """Decodes the whole file once (with its own file handle) for the first and last time."""
+        if self._time_range is None:
+            first = last = None
+            decoder = _make_decoder(self.header)
+            word_type = _WORD_TYPES[self.header.format]
+            remainder = b""
+            with open(self.path, "rb") as file:
+                file.seek(self.header.data_offset)
+                while True:
+                    data = remainder + file.read(max(self._chunk_bytes, 1 << 24))
+                    if not data:
+                        break
+                    usable = len(data) - len(data) % word_type.itemsize
+                    remainder = data[usable:]
+                    events, _, current_t = decoder.decode(np.frombuffer(data[:usable], dtype=word_type))
+                    if first is None and len(events):
+                        first = int(events["t"][0])
+                    if len(events):
+                        last = int(events["t"][-1])
+            if first is None:
+                raise ValueError(f"{self.path}: no events")
+            self._time_range = (first, last)
+        return self._time_range
+
+    def _seek_file(self, t: int) -> None:
+        """Back to the start of the data: the events up to t are decoded and skipped (the
+        formats have no index)."""
+        if self._file is None:
+            raise ValueError(f"{self.path}: the file is closed")
+        self._file.seek(self.header.data_offset)
+        self._decoder = _make_decoder(self.header)
+        self._remainder = b""
 
     def _close(self):
         if self._file is not None:
