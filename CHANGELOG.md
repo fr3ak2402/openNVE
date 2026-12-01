@@ -4,6 +4,15 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.2.0] - unreleased
 
+### Benchmark: devices at the same time
+
+- `opennve benchmark --devices cpu,gpu,cpu+gpu` / `benchmark_agent(devices=["cpu+gpu"])`: a
+  combination runs the devices at the same time, as a workflow with `"device": ["gpu", "cpu"]`;
+  one worker per device takes the next part of the inputs, `shares` gives the part per device.
+- Found with it: LiteRT's GPU / NPU path (CompiledModel 2.4) keeps Python's interpreter lock while
+  it computes, so other threads wait; the benchmark notes it, `docs/workflows.md` corrects the
+  statement that LiteRT always releases the lock.
+
 ### PyTorch models
 
 - New backend `pytorch` (extra `opennve[pytorch]`): agents run PyTorch models from `.pt2`

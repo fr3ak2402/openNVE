@@ -198,7 +198,7 @@ Several sinks are possible, for instance a CSV and a JSON lines file.
 - Sources and `write` / `collect` run in one thread.
 - The steps are connected by queues of `queue_size` items. When a step is slower than the source, the queue fills up and the source waits; for live cameras the camera buffer then grows, so give slow steps enough threads.
 - With `"ordered": true`, the sinks write the items in the original order.
-- Threads help where the work releases Python's global interpreter lock: numpy, OpenCV, LiteRT and TensorFlow do. On a 2-core machine, 2 `agent` threads with 1 interpreter thread each ran a U-Net (80 × 80 tiles) at 3.7 ms per tile, 1 agent thread with 2 interpreter threads at 4.7 ms, 1 × 1 at 6.9 ms; 2 × 2 (more threads than cores) made an int8 model 4 times slower.
+- Threads help where the work releases Python's global interpreter lock: numpy, OpenCV, the LiteRT interpreter (CPU) and TensorFlow do. LiteRT's GPU / NPU path (CompiledModel, LiteRT 2.4) does not: while it computes, the other threads wait, so `"device": ["gpu", "cpu"]` gains little or nothing for `.tflite` models; `opennve benchmark --devices cpu,gpu,cpu+gpu` measures it. On a 2-core machine, 2 `agent` threads with 1 interpreter thread each ran a U-Net (80 × 80 tiles) at 3.7 ms per tile, 1 agent thread with 2 interpreter threads at 4.7 ms, 1 × 1 at 6.9 ms; 2 × 2 (more threads than cores) made an int8 model 4 times slower.
 - `workflow.statistics()` / `statistics_report()` show the items, dropped items and time per item of every step: the step with the highest time per item is the one to give more threads.
 
 ## Stopping and errors

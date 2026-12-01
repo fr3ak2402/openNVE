@@ -111,7 +111,28 @@ npu: NPU: not available, or it does not support all operations of UNet_float16.t
 
 *agreement* is the share of pixels (segmentation) or inputs (classification) with the same class
 as on the CPU. `--devices gpu,cpu` changes the order, `--json` gives the numbers as JSON. In Python:
-`opennve.benchmark_agent(config, devices=("cpu", "gpu"), frames=frames)`.
+`opennve.benchmark_agent(config, devices=("cpu", "gpu", "cpu+gpu"), frames=frames)`.
+
+### Devices at the same time: `cpu+gpu`
+
+`--devices cpu,gpu,cpu+gpu` also measures both devices together, as a workflow with
+`"device": ["gpu", "cpu"]` runs them: one worker per device takes the next part of the inputs
+when it is free, so the faster device does more. The notes show how the inputs were shared:
+
+```text
+device   runs on    batch  ms/input  inputs/s  agreement     load
+cpu      cpu            8      0.01     73469   100.00 %      4ms
+gpu      gpu            8      0.16      6399    99.95 %    130ms
+cpu+gpu  cpu+gpu        8      0.09     10935    99.96 %    239ms
+400 inputs; agreement: equal classes compared with cpu
+cpu+gpu: at the same time, 31 % on cpu, 69 % on gpu
+cpu+gpu: together: LiteRT holds Python's interpreter lock while the GPU / NPU computes, so the other devices wait meanwhile (as in a workflow with a device list)
+```
+
+The combination is only faster if it beats the best single device. With `.tflite` models on
+the GPU or NPU it rarely does: LiteRT's CompiledModel (2.4) keeps Python's interpreter lock while
+the accelerator computes, so the CPU worker waits in the meantime (here the "GPU" also used the
+same two CPU cores). TensorFlow and PyTorch models release the lock.
 
 The CPU column is one agent with all its threads; in a workflow, `"threads": "auto"` runs one
 agent per core in parallel, so compare the GPU with *ms/input of the CPU ÷ cores* as well.

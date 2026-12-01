@@ -468,6 +468,28 @@ def test_benchmark_agent(tmp_path):
 
 
 @needs_compiled_model
+def test_benchmark_devices_together():
+    """cpu+gpu: both devices at the same time (the GPU falls back to the CPU without one); the
+    inputs are shared and the classes are the ones of the CPU alone."""
+    from opennve.agents.benchmark import device_parts
+
+    config = opennve.AgentConfig(model=str(DATA / "agent_unet.tflite"))
+    results = opennve.benchmark_agent(config, devices=("cpu", "cpu+gpu", ["gpu", "npu"], "cpu+cpu", "tpu"), count=50, repeat=2)
+    assert [result["requested"] for result in results] == ["cpu", "cpu+gpu", "gpu+npu", "cpu+cpu", "tpu"]
+    together = results[1]
+    assert together["error"] is None and together["device"].count("+") == 1 and together["device"].startswith("cpu+")
+    assert together["agreement"] > 0.97
+    assert set(together["shares"]) == {"cpu", "gpu"} and abs(sum(together["shares"].values()) - 1) < 1e-9
+    assert results[2]["error"] is None and set(results[2]["shares"]) == {"gpu", "npu"}
+    assert "same device" not in (results[3]["error"] or "") and results[3]["error"]  # the same device twice
+    assert results[4]["error"]
+    report = opennve.benchmark_report(results)
+    assert "cpu+gpu: at the same time," in report and "% on gpu" in report
+    json.dumps(results)
+    assert device_parts("gpu + cpu") == ["gpu", "cpu"]
+
+
+@needs_compiled_model
 def test_cpu_backend_uses_static_shapes():
     from opennve.agents.backends import TFLiteBackend
 

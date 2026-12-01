@@ -104,12 +104,13 @@ Runs an agent on the CPU, the GPU and the NPU with the same inputs and compares 
 ```sh
 opennve benchmark config/agents.json --agent prototyp --recording data/rec.h5 --frames config/frames.json
 opennve benchmark config/agents.json --devices cpu,gpu --inputs 256      # random inputs of the model's size
+opennve benchmark config/agents.json --devices cpu,gpu,cpu+gpu           # also both at the same time
 ```
 
 | Option | Description |
 |---|---|
 | `--agent` | Agent name (default: the first) |
-| `--devices` | Devices to compare (default `cpu,gpu,npu`) |
+| `--devices` | Devices to compare (default `cpu,gpu,npu`); `cpu+gpu` runs both at the same time, as a workflow with a device list |
 | `--recording`, `--frames`, `--frame` | Take the inputs from a recording (tiles of its frames) |
 | `--windows`, `--window-ms` | Number and length of the time windows read (default 20 × 40 ms) |
 | `--inputs` | Number of inputs (default: all tiles of the windows, or 64 random inputs) |
