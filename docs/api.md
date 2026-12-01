@@ -52,7 +52,7 @@ The build number is written into the wheel when it is built (`tools/bundle_wheel
 | `memory_info()` | RAM in bytes: `{"total", "available", "limit"}` (`limit`: container memory limit, else `None`) |
 | `accelerators()` | GPUs and NPUs: list of `{"type": "gpu" or "npu", "name", "vendor", "memory", "driver"}` (`memory` in bytes, `None` if unknown or shared) |
 | `litert_accelerators()` | What the installed LiteRT supports: `{"version", "compiled_model", "gpu", "npu"}` |
-| `benchmark_agent(config, devices, frames=None, count=0)` | Runs an agent on several devices, returns speed and agreement per device; `benchmark_report(results)` formats them ([GPU and NPU](accelerators.md)) |
+| `benchmark_agent(config, devices, frames=None, count=0)` | Runs an agent on several devices (also together: `"cpu+gpu"`), returns speed and agreement per device; `benchmark_report(results)` formats them ([GPU and NPU](accelerators.md)) |
 
 ---
 

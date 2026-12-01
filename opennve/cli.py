@@ -528,7 +528,8 @@ def main(argv=None) -> int:
     command = commands.add_parser("benchmark", help="compare CPU, GPU and NPU for an agent (speed and results)")
     command.add_argument("agents", help="agent configuration file (agents.json)")
     command.add_argument("--agent", help="agent name (default: the first)")
-    command.add_argument("--devices", default="cpu,gpu,npu", help="devices to compare (default cpu,gpu,npu)")
+    command.add_argument("--devices", default="cpu,gpu,npu",
+                         help="devices to compare (default cpu,gpu,npu); cpu+gpu runs both at the same time")
     command.add_argument("--recording", help="take the inputs from this recording (.h5, .hdf5, .raw)")
     command.add_argument("--frames", help="frame configuration file (with --recording)")
     command.add_argument("--frame", help="frame configuration name (default: the agent's \"frame\")")

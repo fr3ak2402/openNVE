@@ -1,7 +1,11 @@
 """Compares the devices (CPU, GPU, NPU) for an agent: speed and agreement with the CPU.
 
-    results = opennve.benchmark_agent(config, devices=("cpu", "gpu", "npu"), frames=frames)
+    results = opennve.benchmark_agent(config, devices=("cpu", "gpu", "npu", "cpu+gpu"), frames=frames)
     print(opennve.benchmark_report(results))
+
+A combination such as "cpu+gpu" runs the devices at the same time, as a workflow does with
+"device": ["gpu", "cpu"]: one worker per device takes the next part of the inputs when it is free,
+so a faster device does more of them.
 
 On the command line: opennve benchmark agents.json --agent prototyp --recording data/rec.h5
 --frames frames.json.
@@ -9,6 +13,7 @@ On the command line: opennve benchmark agents.json --agent prototyp --recording 
 
 from __future__ import annotations
 
+import threading
 import time
 import typing
 
@@ -16,6 +21,16 @@ import numpy as np
 
 from .agent import Agent
 from .config import AgentConfig
+
+DEVICE_NAMES = ("cpu", "gpu", "npu")
+
+
+def device_parts(device) -> list[str]:
+    """The devices of an entry: "gpu" -> ["gpu"], "cpu+gpu" or ["cpu", "gpu"] -> both."""
+    parts = [part.strip() for part in (device if isinstance(device, (list, tuple)) else str(device).split("+"))]
+    if not parts or any(part not in DEVICE_NAMES for part in parts) or len(set(parts)) != len(parts):
+        raise ValueError(f"benchmark device {device!r}: cpu, gpu, npu or a combination such as cpu+gpu")
+    return parts
 
 
 def _inputs(config: AgentConfig, frames, count: int, seed: int) -> np.ndarray:
@@ -42,7 +57,7 @@ def _inputs(config: AgentConfig, frames, count: int, seed: int) -> np.ndarray:
 
 def benchmark_agent(
     config: AgentConfig,
-    devices: typing.Sequence[str] = ("cpu", "gpu", "npu"),
+    devices: typing.Sequence = ("cpu", "gpu", "npu"),
     frames: typing.Optional[typing.Sequence] = None,
     count: int = 0,
     repeat: int = 3,
@@ -50,42 +65,68 @@ def benchmark_agent(
 ) -> list[dict[str, typing.Any]]:
     """Runs the agent on the same inputs on every device.
 
+    devices: "cpu", "gpu", "npu", or a combination of them that runs at the same time ("cpu+gpu",
+    or a list ["cpu", "gpu"]).
     frames: frames to take the inputs from (their tiles, or the whole frames for "input":
     "frame"); without frames random inputs of the model's shape are used (count, default 64).
-    Returns one dict per device: requested, device (where it really ran), description, note (why
-    another device was used), batch_size, load_ms,
+    Returns one dict per device: requested, device (where it really ran; "cpu+gpu" for a
+    combination), description, note (why another device was used), batch_size, load_ms,
     ms_per_input, inputs_per_second, agreement (share of equal arg-max classes compared with the
-    first device, 0..1), error.
+    first device, 0..1), error; for a combination also shares ({device: share of the inputs}).
     """
     batch = _inputs(config, frames, count, seed)
     results = []
     reference = None
     for requested in devices:
-        result: dict[str, typing.Any] = {"requested": requested, "inputs": len(batch)}
-        agent = Agent(config.copy(device=requested, fallback=True))
+        name = "+".join(requested) if isinstance(requested, (list, tuple)) else str(requested)
+        result: dict[str, typing.Any] = {"requested": name, "inputs": len(batch)}
+        agents: list[Agent] = []
         try:
+            parts = device_parts(requested)
             start = time.perf_counter()
-            agent.load()
+            for part in parts:
+                agent = Agent(config.copy(device=part, fallback=True))
+                agents.append(agent)
+                agent.load()
             result["load_ms"] = (time.perf_counter() - start) * 1000
-            result["device"] = agent.device
-            result["description"] = agent.device_description()
-            result["note"] = agent.backend.device_note
-            result["batch_size"] = getattr(agent.backend, "batch_size", None) or config.batch_size
-            agent.predict_batch(batch[: max(1, getattr(agent.backend, "batch_size", 1))])  # warm up
-            best = None
-            outputs = None
+            result["device"] = "+".join(agent.device for agent in agents)
+            result["description"] = "; ".join(filter(None, (agent.device_description() for agent in agents))) or None
+            notes = [(part, agent.backend.device_note) for part, agent in zip(parts, agents) if agent.backend.device_note]
+            if len(agents) == 1:
+                result["note"] = notes[0][1] if notes else None
+            else:
+                if any(type(agent.backend).__name__ == "CompiledModelBackend" for agent in agents):
+                    # measured: run_by_index of LiteRT 2.x does not release the GIL
+                    notes.append(("together", "LiteRT holds Python's interpreter lock while the GPU / NPU computes, "
+                                  "so the other devices wait meanwhile (as in a workflow with a device list)"))
+                result["note"] = "; ".join(f"{part}: {note}" for part, note in notes) or None
+            result["batch_size"] = getattr(agents[0].backend, "batch_size", None) or config.batch_size
+            for agent in agents:  # warm up
+                agent.predict_batch(batch[: max(1, getattr(agent.backend, "batch_size", 1))])
             # in chunks like the frames of a workflow: one call with thousands of inputs would
             # need gigabytes for the intermediate tensors
             chunk = config.batch_size or 128
+            if len(agents) > 1:  # parts for every device to share
+                chunk = max(1, min(chunk, -(-len(batch) // (8 * len(agents)))))
+            best = None
+            outputs = None
             for _ in range(max(1, repeat)):
                 start = time.perf_counter()
-                parts = [agent.predict_batch(batch[index : index + chunk])[0] for index in range(0, len(batch), chunk)]
+                if len(agents) == 1:
+                    pieces = [agents[0].predict_batch(batch[index : index + chunk])[0] for index in range(0, len(batch), chunk)]
+                    done = {parts[0]: len(batch)}
+                else:
+                    pieces, done = _together(agents, parts, batch, chunk)
                 elapsed = time.perf_counter() - start
-                outputs = [np.concatenate(parts)]
-                best = elapsed if best is None else min(best, elapsed)
+                outputs = [np.concatenate(pieces)]
+                if best is None or elapsed < best:
+                    best = elapsed
+                    if len(agents) > 1:
+                        result["shares"] = {part: done[part] / len(batch) for part in parts}
             result["ms_per_input"] = best * 1000 / len(batch)
             result["inputs_per_second"] = len(batch) / best if best else None
-            axis = 1 if agent.layout == "nchw" and outputs and outputs[0].ndim == 4 else -1  # class axis
+            layout = agents[0].layout
+            axis = 1 if layout == "nchw" and outputs and outputs[0].ndim == 4 else -1  # class axis
             classes = np.argmax(outputs[0], axis=axis) if outputs and outputs[0].ndim > 1 else None
             if reference is None:
                 reference = classes
@@ -99,24 +140,66 @@ def benchmark_agent(
             result.update(device=None, description=None, ms_per_input=None, inputs_per_second=None, agreement=None,
                           error=str(error))
         finally:
-            agent.close()
+            for agent in agents:
+                agent.close()
         results.append(result)
     return results
 
 
+def _together(agents: list[Agent], parts: list[str], batch: np.ndarray, chunk: int):
+    """Runs the inputs on all agents at the same time: each worker takes the next chunk when it is
+    free. Returns the outputs in the order of the inputs and the number of inputs per device."""
+    starts = list(range(0, len(batch), chunk))
+    pieces: list = [None] * len(starts)
+    done = {part: 0 for part in parts}
+    lock = threading.Lock()
+    position = [0]
+    errors: list[BaseException] = []
+
+    def work(agent: Agent, part: str) -> None:
+        while not errors:
+            with lock:
+                if position[0] >= len(starts):
+                    return
+                number = position[0]
+                position[0] += 1
+            index = starts[number]
+            try:
+                pieces[number] = agent.predict_batch(batch[index : index + chunk])[0]
+            except BaseException as error:  # stops the others, raised below
+                errors.append(error)
+                return
+            with lock:
+                done[part] += min(chunk, len(batch) - index)
+
+    workers = [threading.Thread(target=work, args=(agent, part), daemon=True) for agent, part in zip(agents, parts)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    if errors:
+        raise errors[0]
+    return pieces, done
+
+
 def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
-    lines = [f"{'device':<8} {'runs on':<10} {'batch':>5} {'ms/input':>9} {'inputs/s':>9} {'agreement':>10} {'load':>8}"]
+    width = max([8] + [len(result["requested"]) for result in results])
+    runs_width = max([10] + [len(result.get("device") or "") for result in results])
+    lines = [f"{'device':<{width}} {'runs on':<{runs_width}} {'batch':>5} {'ms/input':>9} {'inputs/s':>9} {'agreement':>10} {'load':>8}"]
     notes = []
     for result in results:
         if result.get("error"):
-            lines.append(f"{result['requested']:<8} error")
+            lines.append(f"{result['requested']:<{width}} error")
             notes.append(f"{result['requested']}: {result['error']}")
             continue
         agreement = "-" if result["agreement"] is None else f"{result['agreement'] * 100:.2f} %"
         lines.append(
-            f"{result['requested']:<8} {result['device']:<10} {result.get('batch_size') or '-':>5} "
+            f"{result['requested']:<{width}} {result['device']:<{runs_width}} {result.get('batch_size') or '-':>5} "
             f"{result['ms_per_input']:>9.2f} {result['inputs_per_second']:>9.0f} {agreement:>10} {result['load_ms']:>6.0f}ms"
         )
+        if result.get("shares"):
+            shares = ", ".join(f"{share * 100:.0f} % on {part}" for part, share in result["shares"].items())
+            notes.append(f"{result['requested']}: at the same time, {shares}")
         if result.get("note"):
             notes.append(f"{result['requested']}: {result['note']}")
     inputs = results[0]["inputs"] if results else 0
