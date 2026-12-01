@@ -129,13 +129,65 @@ cpu+gpu: at the same time, 31 % on cpu, 69 % on gpu
 cpu+gpu: together: LiteRT holds Python's interpreter lock while the GPU / NPU computes, so the other devices wait meanwhile (as in a workflow with a device list)
 ```
 
-The combination is only faster if it beats the best single device. With `.tflite` models on
-the GPU or NPU it rarely does: LiteRT's CompiledModel (2.4) keeps Python's interpreter lock while
-the accelerator computes, so the CPU worker waits in the meantime (here the "GPU" also used the
-same two CPU cores). TensorFlow and PyTorch models release the lock.
+The combination is only faster if it beats the best single device. LiteRT's CompiledModel (2.4)
+keeps Python's interpreter lock while the GPU or NPU computes, so a CPU worker waits in the
+meantime (in the example the "GPU" also used the same two CPU cores). TensorFlow and PyTorch
+models release the lock. With one worker per device, as here, `.tflite` models rarely gain; a
+whole workflow can (see below).
 
 The CPU column is one agent with all its threads; in a workflow, `"threads": "auto"` runs one
 agent per core in parallel, so compare the GPU with *ms/input of the CPU ÷ cores* as well.
+
+### Whole workflows: `opennve benchmark-workflow`
+
+The model alone does not tell which setting is fastest for a workflow: the frames, the other
+steps and the threads count too. `opennve benchmark-workflow` runs the workflow once per device
+setting of its agents and compares time and results:
+
+| Setting | Agents |
+|---|---|
+| `cpu` | all CPU cores (one model per core) |
+| `gpu` | the GPU (2 threads) |
+| `gpu+cpu` | the GPU and the remaining CPU cores at the same time (`"device": ["gpu", "cpu"]`) |
+| `npu`, `npu+cpu` | the NPU, alone or with the CPU |
+
+```sh
+opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu \
+    --recording data/val_r_mixed_medium.h5
+```
+
+It prints the computer, measures the frames and the model alone, runs the workflow per setting
+(thread plan and statistics of each run) and ends with the comparison. A Mac with an M4 Max (16 cores,
+40-core GPU), U-Net on 80 × 80 tiles of a 1280 × 720 recording:
+
+```text
+Results (455558 events with cpu):
+setting       time   tiles/s   speed  same events  tiles per device
+cpu          39.3s      3973   1.00x      100.00%  cpu 156140
+gpu          28.0s      5574   1.40x       99.92%  gpu 156140
+gpu+cpu      23.7s      6580   1.66x       99.96%  gpu 73348, cpu 82792
+
+Fastest: gpu+cpu (1.66x compared with cpu)
+```
+
+Here the GPU and 15 CPU threads together beat the GPU alone, although the GPU is seven times
+faster per input (model alone: 0.09 ms against 0.66 ms): the CPU agents did more than half of the
+tiles. Measure on your own computer, the result depends on the model, the cores and the GPU.
+
+- **Same events:** share of equal rows of the CSV files of the `write` steps, compared with the
+  first setting (`cpu`). The GPU computes in float16 by default; `--precision fp32` gives the
+  results of the CPU.
+- **Tiles per device:** inputs of the agents per device; *(device not available: ran on the CPU)*
+  if a GPU or NPU was missing.
+- **Outputs:** `output/benchmark_<date>_<time>/` with a folder per setting (`cpu`, `gpu`, `cpu_gpu`,
+  `npu`, `cpu_npu`) for the files of the `write` steps, and `benchmark.json` with everything.
+- `--settings`: default all this computer can run (`cpu`, and `gpu`, `gpu+cpu` if LiteRT has a GPU,
+  `npu`, `npu+cpu` if an NPU and its runtime are there). `--recording` replaces the path of the
+  first step, `--cpus` limits the CPU cores, `--quick` runs only the first 10 blocks,
+  `--skip-model` skips the frame and model measurements, `--json` prints the report as JSON.
+
+In Python: `report = opennve.benchmark_workflow("config/workflows.json", "insects", settings=["cpu", "gpu+cpu"])`,
+`print(opennve.benchmark_workflow_report(report))`.
 
 ## How it works
 

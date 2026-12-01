@@ -4,6 +4,16 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Benchmark of whole workflows
+
+- `opennve benchmark-workflow workflows.json --settings cpu,gpu,gpu+cpu` /
+  `opennve.benchmark_workflow()`: runs a workflow once per device setting of its agents (`cpu`,
+  `gpu`, `gpu+cpu`, `npu`, `npu+cpu`) and compares time, tiles per second, tiles per device and the
+  written events (share of equal CSV rows, compared with `cpu`); before that the computer, the
+  frame generation and the model alone. Options for the recording, the GPU precision, the CPU
+  cores and a quick run; the outputs and `benchmark.json` go to `output/benchmark_<date>_<time>/`.
+- The `write` step reports the files it wrote in the workflow statistics (`files`).
+
 ### Benchmark: devices at the same time
 
 - `opennve benchmark --devices cpu,gpu,cpu+gpu` / `benchmark_agent(devices=["cpu+gpu"])`: a

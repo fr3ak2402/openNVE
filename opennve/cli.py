@@ -224,6 +224,23 @@ def _system(args) -> int:
     return 0
 
 
+def _benchmark_workflow(args) -> int:
+    from .workflows import benchmark_workflow
+
+    settings = [item.strip() for item in args.settings.split(",") if item.strip()] if args.settings else None
+    try:
+        report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
+                                    precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
+                                    model=not args.skip_model, output=args.output,
+                                    say=(lambda line: None) if args.json else print)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
 def _benchmark(args) -> int:
     from .agents import benchmark_agent, benchmark_report, load_agent_config
     from .frames import load_frame_config
@@ -539,6 +556,25 @@ def main(argv=None) -> int:
     command.add_argument("--inputs", type=int, default=0, help="number of inputs (default: all of the windows, or 64 random)")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_benchmark)
+
+    command = commands.add_parser(
+        "benchmark-workflow", help="run a workflow once per device setting (cpu, gpu, gpu+cpu, ...) and compare time and results",
+        epilog="example: opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu "
+               "--recording data/val_r_mixed_medium.h5",
+    )
+    command.add_argument("workflows", help="workflow configuration file (workflows.json)")
+    command.add_argument("--workflow", help="workflow name (default: the default workflow)")
+    command.add_argument("--settings", help="settings, comma separated: cpu, gpu, gpu+cpu, npu, npu+cpu "
+                                            "(default: all this computer can run)")
+    command.add_argument("--recording", help="recording instead of the path of the first step")
+    command.add_argument("--precision", choices=("fp16", "fp32"), default="fp16",
+                         help="GPU precision (default fp16; fp32 gives the results of the CPU)")
+    command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
+    command.add_argument("--quick", action="store_true", help="only the first 10 blocks of the source")
+    command.add_argument("--skip-model", action="store_true", help="skip the frame and model measurements")
+    command.add_argument("--output", default="output", help="folder for the results (default output)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_benchmark_workflow)
 
     command = commands.add_parser(
         "quantize", help="int8 TensorFlow Lite model of an agent, calibrated with recordings (training data)",
