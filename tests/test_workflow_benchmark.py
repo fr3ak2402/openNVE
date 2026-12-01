@@ -8,6 +8,7 @@ import pytest
 import opennve
 from opennve.workflows.benchmark import SETTINGS, available_settings
 
+from test_agents import _has_tflite
 from test_workflows import raw_file  # noqa: F401  (fixture)
 
 DATA = pathlib.Path(__file__).parent / "data"
@@ -33,6 +34,10 @@ def _workflows(tmp_path, recording):
     return path
 
 
+needs_tflite = pytest.mark.skipif(not _has_tflite(), reason="needs LiteRT or TensorFlow for the .tflite model")
+
+
+@needs_tflite
 def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
     lines = []
     report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["gpu+cpu", "cpu"],
@@ -62,6 +67,7 @@ def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
     assert "Fastest:" in opennve.benchmark_workflow_report(report)
 
 
+@needs_tflite
 def test_quick_run_and_errors(raw_file, tmp_path):  # noqa: F811
     path = _workflows(tmp_path, raw_file)
     report = opennve.benchmark_workflow(path, settings=["cpu"], blocks=2, model=False, output=tmp_path / "o")
