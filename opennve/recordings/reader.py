@@ -38,7 +38,9 @@ class RecordingReader:
     windows and frames as a live camera.
 
     Subclasses implement width, height, info(), _next_chunk() (events, trigger events,
-    current time; None at the end) and _close().
+    current time; None at the end) and _close(); for time_range() and seek() also
+    _file_time_range() (first and last event time of the file) and _seek_file(t) (continue
+    reading at or before file time t).
     """
 
     def __init__(
@@ -70,6 +72,7 @@ class RecordingReader:
         )
         self._accumulator: typing.Optional[WindowAccumulator] = None
         self._time_origin: typing.Optional[int] = None
+        self._seek_t: typing.Optional[int] = None  # file time: events before it are skipped
         self.finished = False
 
     @property
@@ -118,11 +121,21 @@ class RecordingReader:
     def _read_chunk(self) -> typing.Optional[tuple[np.ndarray, np.ndarray, typing.Optional[int]]]:
         if not self.is_open or self.finished:
             return None
-        chunk = self._next_chunk()
-        if chunk is None:
-            self.finished = True
-            return None
-        events, triggers, current_t = chunk
+        while True:
+            chunk = self._next_chunk()
+            if chunk is None:
+                self.finished = True
+                return None
+            events, triggers, current_t = chunk
+            if self._seek_t is None:
+                break
+            # after seek(): skip what lies before the position
+            events = events[events["t"] >= self._seek_t]
+            triggers = triggers[triggers["t"] >= self._seek_t]
+            if current_t is None or current_t < self._seek_t:
+                continue
+            self._seek_t = None
+            break
         if self.zero_time:
             if self._time_origin is None:
                 candidates = [int(array["t"][0]) for array in (events, triggers) if len(array) > 0]
@@ -168,6 +181,45 @@ class RecordingReader:
                 packet=None,
                 output_config=self.output_config,
             )
+
+    # Position in the file
+
+    def time_range(self) -> tuple[int, int]:
+        """(first, last) event time of the file in µs, in the time base of read() (relative to
+        the first event with zero_time). duration_us = last - first. HDF5 files answer at once;
+        .raw files are scanned once (decoding the whole file), then the result is kept."""
+        first, last = self._file_time_range()
+        origin = self._origin(first)
+        return first - origin, last - origin
+
+    def seek(self, t_us: float) -> None:
+        """Continues reading at time t_us (µs, in the time base of read(): relative to the first
+        event with zero_time; time_range() gives the limits). The next packet starts with the
+        first event at or after t_us, and time windows start anew. Works forwards and backwards,
+        also after the end of the file. HDF5 files jump directly (binary search over the time
+        stamps); .raw files are decoded from the start up to t_us."""
+        first, last = self._file_time_range()
+        origin = self._origin(first)
+        target = min(max(int(round(t_us)) + origin, first), last)
+        self._seek_file(target)
+        self._seek_t = target
+        self.finished = False
+        self._accumulator = None
+        self._playback_start = None
+
+    def _origin(self, first: int) -> int:
+        """Offset between file time and the time of read() (zero_time: the first event)."""
+        if not self.zero_time:
+            return 0
+        if self._time_origin is None:
+            self._time_origin = int(first)
+        return self._time_origin
+
+    def _file_time_range(self) -> tuple[int, int]:
+        raise NotImplementedError(f"{type(self).__name__} cannot tell its time range")
+
+    def _seek_file(self, t: int) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot seek")
 
     def events(self) -> typing.Iterator[CameraPacket]:
         """Yields the packets of the file until its end (filtered, in the configured output format)."""
