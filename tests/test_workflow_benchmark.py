@@ -1,0 +1,80 @@
+"""benchmark_workflow: the same workflow once per device setting, compared with the CPU."""
+
+import json
+import pathlib
+
+import pytest
+
+import opennve
+from opennve.workflows.benchmark import SETTINGS, available_settings
+
+from test_workflows import raw_file  # noqa: F401  (fixture)
+
+DATA = pathlib.Path(__file__).parent / "data"
+
+
+def _workflows(tmp_path, recording):
+    path = tmp_path / "config" / "workflows.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"workflows": [{
+        "name": "insects",
+        "frames": [{"name": "t16", "mode": "binary", "tiles": {"size": 16, "min_events": 1}}],
+        "agents": [{"name": "unet", "model": str(DATA / "agent_unet.tflite"), "frame": "t16", "batch_size": 8,
+                    "prediction": {"task": "segmentation", "target_classes": [1]}}],
+        "steps": [
+            {"type": "raw", "path": str(recording), "block_ms": 100},
+            {"type": "windows", "duration_ms": 40},
+            {"type": "frames", "frame": "t16"},
+            {"type": "agent", "agent": "unet"},
+            {"type": "label_events", "agent": "unet", "only_labeled": False},
+            {"type": "write", "format": "csv", "path": "out/{workflow}_{date}_{time}.csv"},
+        ],
+    }]}))
+    return path
+
+
+def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
+    lines = []
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["gpu+cpu", "cpu"],
+                                        output=tmp_path / "output", say=lines.append)
+    text = "\n".join(lines)
+    # cpu first (the reference), then the others
+    assert report["settings"] == ["cpu", "gpu+cpu"]
+    assert [item["setting"] for item in report["workflows"]] == ["cpu", "gpu+cpu"]
+    cpu, both = report["workflows"]
+    assert cpu["tiles"] > 0 and cpu["inputs_per_device"] == {"cpu": cpu["tiles"]}
+    assert both["tiles"] == cpu["tiles"] and len(both["inputs_per_device"]) == 2  # shared between two devices
+    # the outputs of each setting in their own folder; the same events on both
+    folder = pathlib.Path(report["folder"])
+    assert pathlib.Path(cpu["csv"]).parent == folder / "cpu" and pathlib.Path(both["csv"]).parent == folder / "cpu_gpu"
+    assert cpu["same_events"] == 1.0 and cpu["speedup"] == 1.0 and both["same_events"] > 0.95
+    assert report["comparison"]["reference"] == "cpu" and report["comparison"]["events"] == cpu["events"] > 0
+    assert report["comparison"]["fastest"] in ("cpu", "gpu+cpu")
+    # frames and the model alone
+    assert report["frames"]["tiles"] > 0 and report["frames"]["ms_per_tile"] > 0
+    assert [item["requested"] for item in report["model"]] == ["cpu", "gpu"]
+    # the text while it runs, and the saved report
+    for part in ("logical CPUs", "Settings: cpu, gpu+cpu", "Frames (64 x 32, t16)", "Model alone", "=== cpu ===",
+                 "=== gpu+cpu ===", "Results (", "tiles per device", "Fastest:", "Saved:"):
+        assert part in text, part
+    saved = json.loads(pathlib.Path(report["path"]).read_text())
+    assert saved["comparison"] == report["comparison"]
+    assert "Fastest:" in opennve.benchmark_workflow_report(report)
+
+
+def test_quick_run_and_errors(raw_file, tmp_path):  # noqa: F811
+    path = _workflows(tmp_path, raw_file)
+    report = opennve.benchmark_workflow(path, settings=["cpu"], blocks=2, model=False, output=tmp_path / "o")
+    assert report["workflows"][0]["steps"][0]["items"] == 2 and "model" not in report
+    with pytest.raises(ValueError, match="unknown settings"):
+        opennve.benchmark_workflow(path, settings=["tpu"], output=tmp_path / "o")
+    with pytest.raises(ValueError, match="recording not found"):
+        opennve.benchmark_workflow(path, settings=["cpu"], recording=tmp_path / "missing.h5", output=tmp_path / "o")
+
+
+def test_available_settings():
+    info = {"litert": {"compiled_model": True, "gpu": "Metal", "npu": []}, "npus": []}
+    assert available_settings(info) == ["cpu", "gpu", "gpu+cpu"]
+    info = {"litert": {"compiled_model": True, "gpu": None, "npu": [{"name": "x", "sdk_installed": True}]}, "npus": [{"name": "x"}]}
+    assert available_settings(info) == ["cpu", "npu", "npu+cpu"]
+    assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu"}
