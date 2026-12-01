@@ -116,6 +116,13 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   axis (it was taken along the width for tiles at the edges and for `result.outputs`);
   `opennve benchmark` compares the classes of such outputs along the class axis as well
 
+### System: Mac model names
+
+- `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,
+  `MacBook Pro (14-inch, 2024)`; from the device tree of Apple silicon, else `system_profiler`
+  without the year) instead of the identifier; `model_identifier` keeps it (`Mac16,9`).
+  `opennve system` shows both.
+
 ## [1.1.0] - 2026-11-20
 
 Faster processing: vectorized segmentation decoding with lazy softmax, threads sized
