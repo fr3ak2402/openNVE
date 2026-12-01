@@ -48,7 +48,9 @@ def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
     assert [item["setting"] for item in report["workflows"]] == ["cpu", "gpu+cpu"]
     cpu, both = report["workflows"]
     assert cpu["tiles"] > 0 and cpu["inputs_per_device"] == {"cpu": cpu["tiles"]}
-    assert both["tiles"] == cpu["tiles"] and len(both["inputs_per_device"]) == 2  # shared between two devices
+    assert both["tiles"] == cpu["tiles"]
+    # shared between two devices; without a GPU (CI) the GPU part ran on the CPU, and the report says so
+    assert len(both["inputs_per_device"]) == 2 or (both["fell_back"] and set(both["inputs_per_device"]) == {"cpu"})
     # the outputs of each setting in their own folder; the same events on both
     folder = pathlib.Path(report["folder"])
     assert pathlib.Path(cpu["csv"]).parent == folder / "cpu" and pathlib.Path(both["csv"]).parent == folder / "cpu_gpu"
