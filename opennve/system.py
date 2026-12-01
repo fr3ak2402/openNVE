@@ -170,14 +170,61 @@ def _read(path: typing.Union[str, pathlib.Path]) -> str:
 
 
 def _model() -> typing.Optional[str]:
-    """Computer model (Raspberry Pi 5, Mac model, ...), None if unknown."""
+    """Computer model (Raspberry Pi 5, Mac Studio (2025), ...), None if unknown."""
     if sys.platform.startswith("linux"):
         return _read("/proc/device-tree/model") or _read("/sys/class/dmi/id/product_name") or None
     if sys.platform == "darwin":
-        return _run(["sysctl", "-n", "hw.model"]).strip() or None
+        return _mac_product_name() or _mac_machine_name() or _model_identifier()
     if sys.platform == "win32":
         return _powershell("(Get-CimInstance Win32_ComputerSystem).Model").strip() or None
     return None
+
+
+def _model_identifier() -> typing.Optional[str]:
+    """Apple's model identifier ("Mac16,9"); None on other systems."""
+    if sys.platform == "darwin":
+        return _run(["sysctl", "-n", "hw.model"]).strip() or None
+    return None
+
+
+def _find_key(value, key: str):
+    """The first value of key in nested dicts and lists (a property list)."""
+    if isinstance(value, dict):
+        if key in value:
+            return value[key]
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            found = _find_key(item, key)
+            if found is not None:
+                return found
+    return None
+
+
+def _mac_product_name() -> str:
+    """The name of "About This Mac" ("Mac Studio (2025)", "MacBook Pro (14-inch, 2024)"): the
+    product-name of the device tree, which Apple silicon Macs have."""
+    import plistlib
+
+    output = _run(["ioreg", "-ar", "-d", "1", "-k", "product-name"])
+    if not output.strip():
+        return ""
+    try:
+        value = _find_key(plistlib.loads(output.encode()), "product-name")
+    except Exception:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return str(value or "").strip("\x00 \n")
+
+
+def _mac_machine_name() -> str:
+    """"Mac Studio", "MacBook Pro" (without the year) from system_profiler; Intel Macs too."""
+    try:
+        data = json.loads(_run(["system_profiler", "-json", "SPHardwareDataType"], timeout=10) or "{}")
+        return str(data.get("SPHardwareDataType", [{}])[0].get("machine_name") or "")
+    except (ValueError, IndexError, AttributeError):
+        return ""
 
 
 # ------------------------------------------------------------------ memory
@@ -493,7 +540,8 @@ def system_info(devices: bool = True) -> dict[str, typing.Any]:
     """Platform, processor, core counts, RAM and accelerators.
 
     os: os_info() (name, version, build, kernel, family); platform: system and kernel release
-    (for example "Linux 6.8.0"); model: computer model (None if unknown); logical_cpus: logical processors of the machine;
+    (for example "Linux 6.8.0"); model: computer model ("Mac Studio (2025)", "Raspberry Pi 5 Model B
+    Rev 1.0"; None if unknown); model_identifier: Apple's identifier ("Mac16,9", None elsewhere); logical_cpus: logical processors of the machine;
     physical_cores: cores without hyper-threading (None if unknown); usable_cpus: what openNVE
     uses for "auto" (cpu_count()); usable_cpus_source: "process" (affinity), "system", "container
     limit" or "OPENNVE_CPUS"; memory: memory_info(); gpus, npus: accelerators() (empty lists with
@@ -509,6 +557,7 @@ def system_info(devices: bool = True) -> dict[str, typing.Any]:
         "platform": f"{platform.system()} {platform.release()}",
         "machine": platform.machine(),
         "model": _model(),
+        "model_identifier": _model_identifier(),
         "processor": _processor(),
         "logical_cpus": os.cpu_count(),
         "physical_cores": _physical_cores(),

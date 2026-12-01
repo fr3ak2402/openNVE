@@ -177,7 +177,8 @@ def _system(args) -> int:
     print(f"{system['name']} ({info['machine']}{build}), Python {info['python']}")
     print(f"  kernel                {system['kernel']}")
     if info["model"]:
-        print(f"  model                 {info['model']}")
+        identifier = info.get("model_identifier")
+        print(f"  model                 {info['model']}" + (f" ({identifier})" if identifier and identifier != info["model"] else ""))
     print(f"  processor             {info['processor']}")
     print(f"  logical CPUs          {info['logical_cpus']}")
     print(f"  physical cores        {info['physical_cores'] or '-'}")
