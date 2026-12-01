@@ -95,6 +95,12 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   `resize_to_same<n>` of the HSNR U-Net). Before, such files loaded only with the Python version
   that saved them
 
+### Recordings: time range and seeking
+
+- `time_range()`: first and last event time of a recording, in the time base of `read()`.
+- `seek(t_us)`: continue reading at a time, forwards or backwards, also after the end.
+- HDF5 files answer both at once (binary search over the time stamps). .raw files decode the file once for `time_range()` and from the start up to the position for `seek()`.
+
 ### Fixes
 
 - Softmax of channels-first (`"layout": "nchw"`) segmentation outputs is taken along the class

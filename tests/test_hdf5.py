@@ -207,3 +207,33 @@ def test_cli_recording(tmp_path, capsys):
     assert main(["recording", str(tmp_path / "a.h5"), "--json"]) == 0
     info = json.loads(capsys.readouterr().out)
     assert info["events"] == 100 and info["label_counts"] == {"0": 70, "2": 30} and info["layout"] == "columns"
+
+
+@pytest.mark.parametrize("zero_time", [False, True])
+@pytest.mark.parametrize("sort", [False, True])
+def test_time_range_and_seek(tmp_path, zero_time, sort):
+    """time_range() in the time base of read(); seek() forwards, backwards and after the end."""
+    columns = _events(count=20000, span=2_000_000, start=5_000_000)
+    events = np.zeros(len(columns["t"]), dtype=[("t", "<u8"), ("x", "<u2"), ("y", "<u2"), ("on", "?")])
+    events["t"], events["x"], events["y"], events["on"] = columns["t"], columns["x"], columns["y"], columns["p"] > 0
+    opennve.write_hdf5(tmp_path / "e.h5", events, width=64, height=32)
+    origin = int(events["t"][0]) if zero_time else 0
+    with opennve.open_hdf5(tmp_path / "e.h5", zero_time=zero_time, sort=sort, chunk_events=1000) as reader:
+        first, last = reader.time_range()
+        assert (first, last) == (int(events["t"][0]) - origin, int(events["t"][-1]) - origin)
+        for target in (first + 1_200_000, first + 300_000, first + 1_999_000):
+            reader.seek(target)
+            window = next(reader.windows(10))
+            expected = events[events["t"] >= target + origin]
+            # windows lie on the grid of their duration; the events start at the position
+            assert window.start_t <= target < window.end_t
+            assert int(window.polarity_events["t"][0]) == int(expected["t"][0]) - origin
+            assert len(window.polarity_events) == int(np.sum(expected["t"] < window.end_t + origin))
+        reader.seek(first + 1_500_000)
+        rest = reader.read_all()[0]  # to the end
+        assert reader.finished and int(rest["t"][-1]) == last
+        assert len(rest) == int(np.sum(events["t"] >= first + 1_500_000 + origin))
+        reader.seek(first)  # after the end: again from the start
+        assert not reader.finished and len(reader.read_all()[0]) == len(events)
+        reader.seek(first - 10**9)  # clamped
+        assert int(reader.read().polarity_events["t"][0]) == first

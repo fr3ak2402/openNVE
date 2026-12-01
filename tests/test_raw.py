@@ -335,3 +335,25 @@ def test_realtime_playback(tmp_path, monkeypatch):
         list(raw.events())
     # 2 s of events at twice the speed: about 1 s of waiting in total
     assert 0.9 < sum(sleeps) < 1.01
+
+
+def test_raw_time_range_and_seek(tmp_path):
+    """.raw files: time_range() scans the file once; seek() decodes from the start and skips."""
+    events = _random_events(count=20000, start=1_000_000, span=1_000_000, width=64, height=32)
+    path = tmp_path / "e.raw"
+    path.write_bytes(_header("EVT3;height=32;width=64") + encode_evt3(events))
+    with opennve.open_raw(path, zero_time=True, chunk_bytes=4096) as reader:
+        assert reader.time_range() == (0, int(events["t"][-1] - events["t"][0]))
+        target = 600_000
+        reader.seek(target)
+        rest = reader.read_all()[0]
+        expected = events[events["t"] - events["t"][0] >= target]
+        assert _same_events(rest, _shift(expected, int(events["t"][0])))
+        reader.seek(100_000)  # backwards
+        assert int(next(reader.windows(5)).polarity_events["t"][0]) >= 100_000
+
+
+def _shift(events, origin):
+    shifted = events.copy()
+    shifted["t"] -= np.uint64(origin)
+    return shifted

@@ -97,6 +97,20 @@ with opennve.open_raw("recording.raw", speed=1.0) as raw:  # 1.0 = real time, 2.
         raw.speed = 4.0  # can be changed while playing
 ```
 
+### Jumping to a position
+
+`time_range()` gives the first and last event time of the file, and `seek(t_us)` continues reading at a time, forwards or backwards. Both use the time base of `read()`, so with `zero_time=True` they are seconds from the start ×10⁶. Time windows start anew at the position, on the grid of their duration.
+
+```python
+with opennve.open_raw("recording.raw", zero_time=True, speed=1.0) as raw:
+    first, last = raw.time_range()          # µs
+    raw.seek(first + 30_000_000)             # 30 s into the recording
+    for window in raw.windows(40):
+        ...
+```
+
+.raw files have no index: `time_range()` decodes the whole file once (the result is kept), and `seek()` decodes from the start up to the position. HDF5 files jump directly (see [HDF5 files](hdf5-files.md)).
+
 ### Timestamps
 
 Timestamps are the camera timestamps stored in the file, in microseconds, like the live camera. Metavision tools shift them so that the recording starts near 0; to do the same, use `zero_time=True` (the first event or trigger gets `t = 0`).
@@ -132,6 +146,8 @@ raw = opennve.open_raw("camera_data.bin", format="EVT3", width=1280, height=720)
 | `frames(config=None, duration_ms=None)` / `read_frames(...)` | Frames and tiles of the windows ([Frames and tiles](frames.md)) |
 | `frame_sets(configs, duration_ms=None)` / `read_frame_sets(...)` | `{name: Frame}` per window, one frame per frame configuration |
 | `read_all()` | Rest of the file at once: `(polarity events, trigger events)` |
+| `time_range()` | `(first, last)` event time in µs, in the time base of `read()` (decodes the file once) |
+| `seek(t_us)` | Continue reading at time `t_us` (forwards or backwards, also after the end of the file) |
 | `info()` | Path, format, resolution, serial number, size, header, settings |
 | `header` | `RawHeader`: `fields`, `format`, `width`, `height`, `endianness`, `data_offset`, `serial` |
 | `name`, `width`, `height`, `resolution` | Camera name and sensor size |
