@@ -5,8 +5,7 @@
 
 A combination such as "cpu+gpu" runs the devices at the same time, as a workflow does with
 "device": ["gpu", "cpu"]: one worker per device takes the next part of the inputs when it is free,
-so a faster device does more of them. "gpu+gpu" runs two workers on the GPU (a workflow gives an
-accelerator two agent threads).
+so a faster device does more of them.
 
 On the command line: opennve benchmark agents.json --agent prototyp --recording data/rec.h5
 --frames frames.json.
@@ -27,21 +26,11 @@ DEVICE_NAMES = ("cpu", "gpu", "npu")
 
 
 def device_parts(device) -> list[str]:
-    """The devices of an entry: "gpu" -> ["gpu"], "cpu+gpu" or ["cpu", "gpu"] -> both. A device
-    can repeat: "gpu+gpu" runs two workers on the GPU at the same time."""
+    """The devices of an entry: "gpu" -> ["gpu"], "cpu+gpu" or ["cpu", "gpu"] -> both."""
     parts = [part.strip() for part in (device if isinstance(device, (list, tuple)) else str(device).split("+"))]
-    if not parts or any(part not in DEVICE_NAMES for part in parts):
-        raise ValueError(f"benchmark device {device!r}: cpu, gpu, npu or a combination such as cpu+gpu or gpu+gpu")
+    if not parts or any(part not in DEVICE_NAMES for part in parts) or len(set(parts)) != len(parts):
+        raise ValueError(f"benchmark device {device!r}: cpu, gpu, npu or a combination such as cpu+gpu")
     return parts
-
-
-def _labels(parts: list[str]) -> list[str]:
-    """Names of the workers: ["gpu", "gpu"] -> ["gpu", "gpu 2"]."""
-    labels, seen = [], {}
-    for part in parts:
-        seen[part] = seen.get(part, 0) + 1
-        labels.append(part if seen[part] == 1 else f"{part} {seen[part]}")
-    return labels
 
 
 def _inputs(config: AgentConfig, frames, count: int, seed: int) -> np.ndarray:
@@ -77,14 +66,13 @@ def benchmark_agent(
     """Runs the agent on the same inputs on every device.
 
     devices: "cpu", "gpu", "npu", or a combination of them that runs at the same time ("cpu+gpu",
-    or a list ["cpu", "gpu"]; "gpu+gpu": two workers on the GPU).
+    or a list ["cpu", "gpu"]).
     frames: frames to take the inputs from (their tiles, or the whole frames for "input":
     "frame"); without frames random inputs of the model's shape are used (count, default 64).
     Returns one dict per device: requested, device (where it really ran; "cpu+gpu" for a
     combination), description, note (why another device was used), batch_size, load_ms,
     ms_per_input, inputs_per_second, agreement (share of equal arg-max classes compared with the
-    first device, 0..1), error; for a combination also shares ({worker: share of the inputs},
-    workers "gpu", "gpu 2", ... for a repeated device).
+    first device, 0..1), error; for a combination also shares ({device: share of the inputs}).
     """
     batch = _inputs(config, frames, count, seed)
     results = []
@@ -103,7 +91,7 @@ def benchmark_agent(
             result["load_ms"] = (time.perf_counter() - start) * 1000
             result["device"] = "+".join(agent.device for agent in agents)
             result["description"] = "; ".join(filter(None, (agent.device_description() for agent in agents))) or None
-            notes = [(label, agent.backend.device_note) for label, agent in zip(_labels(parts), agents) if agent.backend.device_note]
+            notes = [(part, agent.backend.device_note) for part, agent in zip(parts, agents) if agent.backend.device_note]
             if len(agents) == 1:
                 result["note"] = notes[0][1] if notes else None
             else:
@@ -128,13 +116,13 @@ def benchmark_agent(
                     pieces = [agents[0].predict_batch(batch[index : index + chunk])[0] for index in range(0, len(batch), chunk)]
                     done = {parts[0]: len(batch)}
                 else:
-                    pieces, done = _together(agents, _labels(parts), batch, chunk)
+                    pieces, done = _together(agents, parts, batch, chunk)
                 elapsed = time.perf_counter() - start
                 outputs = [np.concatenate(pieces)]
                 if best is None or elapsed < best:
                     best = elapsed
                     if len(agents) > 1:
-                        result["shares"] = {label: done[label] / len(batch) for label in _labels(parts)}
+                        result["shares"] = {part: done[part] / len(batch) for part in parts}
             result["ms_per_input"] = best * 1000 / len(batch)
             result["inputs_per_second"] = len(batch) / best if best else None
             layout = agents[0].layout

@@ -9,7 +9,6 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - `opennve benchmark --devices cpu,gpu,cpu+gpu` / `benchmark_agent(devices=["cpu+gpu"])`: a
   combination runs the devices at the same time, as a workflow with `"device": ["gpu", "cpu"]`;
   one worker per device takes the next part of the inputs, `shares` gives the part per device.
-  A device can repeat: `gpu+gpu` runs two workers on the GPU.
 - Found with it: LiteRT's GPU / NPU path (CompiledModel 2.4) keeps Python's interpreter lock while
   it computes, so other threads wait; the benchmark notes it, `docs/workflows.md` corrects the
   statement that LiteRT always releases the lock.
