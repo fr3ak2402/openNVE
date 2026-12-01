@@ -29,6 +29,7 @@ from .registry import (
     register_network,
     unregister_network,
 )
+from .inspect import NetworkView, inspect_network, network_report
 from .transfer import TransferReport, read_weights, transfer_weights
 
 __all__ = [
@@ -49,7 +50,10 @@ __all__ = [
     "representative_dataset",
     "transfer_weights_by_name",
     "unregister_network",
+    "NetworkView",
     "TransferReport",
+    "inspect_network",
+    "network_report",
     "read_weights",
     "register_lambda",
     "transfer_weights",

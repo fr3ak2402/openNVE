@@ -127,6 +127,18 @@ recordings, usually the training data; reports how close it is to the original. 
 opennve quantize config/agents.json --agent prototyp --data "data/train/*.h5" --frames config/frames.json --qat --epochs 10
 ```
 
+## `opennve network <model>`
+
+Shows the layers of a model (`.keras`, `.h5`, `.tflite`, SavedModel) or weight file (`.weights.h5`),
+their connections, weights and biases; see [looking inside a network](networks.md#looking-inside-a-network-opennve-network).
+
+| Option | Meaning |
+|---|---|
+| `--layer NAME` | One layer: configuration, inputs and statistics of its weights |
+| `--values WEIGHT` | With `--layer`: print the values of a weight (name such as `kernel` or number) |
+| `--unsafe` | Load Lambda layers without replacement |
+| `--json` | Everything as JSON (with histograms of the weights) |
+
 ## `opennve transfer <source>`
 
 Copies trained weights into another network with the same layers and checks them. Sources:

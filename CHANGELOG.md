@@ -116,6 +116,13 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   axis (it was taken along the width for tiles at the edges and for `result.outputs`);
   `opennve benchmark` compares the classes of such outputs along the class axis as well
 
+### Looking inside a network
+
+- `opennve network <model>` / `opennve.inspect_network()`: the layers of a model, their
+  connections, output shapes, configuration, weights and biases (statistics, histograms, values).
+  Keras models (subclassed ones such as `UNet` are traced, so the skip connections appear),
+  TensorFlow Lite models (operators, int8 weights with scale and zero point) and weight files.
+
 ### System: Mac model names
 
 - `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,

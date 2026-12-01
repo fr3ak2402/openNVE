@@ -323,6 +323,34 @@ def _transfer(args) -> int:
     return 0 if report.ok else 1
 
 
+def _network(args) -> int:
+    from .networks.inspect import inspect_network, network_report
+
+    try:
+        view = inspect_network(args.model, safe_mode=not args.unsafe)
+        summary = view.summary()
+        if args.values is not None:
+            if not args.layer:
+                print("error: --values needs --layer", file=sys.stderr)
+                return 2
+            weight = int(args.values) if args.values.isdigit() else args.values
+            values = view.values(args.layer, weight)
+            import numpy as np
+
+            with np.printoptions(threshold=2000, linewidth=120, precision=5, suppress=True):
+                print(f"{args.layer} / {weight}: shape {values.shape}")
+                print(values)
+            return 0
+        if args.json:
+            print(json.dumps(summary, indent=2, default=str))
+        else:
+            print(network_report(summary, args.layer))
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _check(args) -> int:
     for path in args.paths:
         with open(path, encoding="utf-8") as file:
@@ -602,6 +630,17 @@ def main(argv=None) -> int:
                          help="load Lambda layers without a registered replacement (Python bytecode: only with the Python version that saved the file)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_transfer)
+
+    command = commands.add_parser(
+        "network", help="show the layers of a model, their connections, weights and biases",
+        epilog="examples: opennve network models/unet.keras; opennve network models/unet.keras --layer conv2d_1",
+    )
+    command.add_argument("model", help="model (.keras, .h5, .tflite, SavedModel folder) or weights (.weights.h5)")
+    command.add_argument("--layer", help="one layer with its configuration and weight statistics")
+    command.add_argument("--values", metavar="WEIGHT", help="with --layer: print the values of a weight (name or number)")
+    command.add_argument("--unsafe", action="store_true", help="load Lambda layers without replacement (Python bytecode)")
+    command.add_argument("--json", action="store_true", help="output the summary as JSON")
+    command.set_defaults(function=_network)
 
     command = commands.add_parser("list", help="list connected cameras")
     command.add_argument("--json", action="store_true", help="output JSON")
