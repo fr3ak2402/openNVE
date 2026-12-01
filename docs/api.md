@@ -422,6 +422,7 @@ Building, loading, saving and converting networks (TensorFlow / Keras), see [Neu
 | `list_networks()`, `register_network(name)` | Architectures (built in: `UNet`) |
 | `register_custom_objects(objects, package=None)`, `custom_objects()` | Custom Keras layers for loading models |
 | `register_weight_transfer(name)` | Weight transfer methods (built in: `hsnr_unet`, `auto`) |
+| `inspect_network(path, safe_mode=True)` | Opens a model or weight file for inspection: `NetworkView.summary()` (layers, connections, shapes, parameters, weight statistics), `.values(layer, weight)`; `network_report(summary, layer=None)` formats it ([looking inside a network](networks.md#looking-inside-a-network-opennve-network)) |
 | `transfer_weights(source, destination, output=None, reference=None, ...)` | Copies trained weights into any network with the same layers and checks them; `TransferReport` (see [transferring weights](networks.md#transferring-weights)) |
 | `register_lambda(pattern, layer)` | Lambda layers of saved models loaded as a regular layer (any Python version; built in: `resize_to_same<n>`) |
 | `representative_dataset(data, input_shape=None, max_samples=200, min_events=1)` | Samples for int8 quantization |

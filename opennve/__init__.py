@@ -126,6 +126,8 @@ from .networks import (
     register_lambda,
     register_weight_transfer,
     representative_dataset,
+    inspect_network,
+    network_report,
     transfer_weights,
 )
 # workflows
@@ -264,6 +266,8 @@ __all__ = [
     "register_lambda",
     "register_weight_transfer",
     "transfer_weights",
+    "inspect_network",
+    "network_report",
     "representative_dataset",
     "run_agents",
     "save_agent_configs",
