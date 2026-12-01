@@ -2,7 +2,7 @@
 
 All notable changes to openNVE. Versions follow [semantic versioning](https://semver.org/).
 
-## [1.2.0] - unreleased
+## [1.3.0] - unreleased
 
 ### Benchmark: devices at the same time
 
