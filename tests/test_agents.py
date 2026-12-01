@@ -481,12 +481,13 @@ def test_benchmark_devices_together():
     assert together["agreement"] > 0.97
     assert set(together["shares"]) == {"cpu", "gpu"} and abs(sum(together["shares"].values()) - 1) < 1e-9
     assert results[2]["error"] is None and set(results[2]["shares"]) == {"gpu", "npu"}
-    assert "same device" not in (results[3]["error"] or "") and results[3]["error"]  # the same device twice
+    assert results[3]["error"] is None and set(results[3]["shares"]) == {"cpu", "cpu 2"}  # two workers on the CPU
+    assert results[3]["device"] == "cpu+cpu" and results[3]["agreement"] > 0.97
     assert results[4]["error"]
     report = opennve.benchmark_report(results)
     assert "cpu+gpu: at the same time," in report and "% on gpu" in report
     json.dumps(results)
-    assert device_parts("gpu + cpu") == ["gpu", "cpu"]
+    assert device_parts("gpu + cpu") == ["gpu", "cpu"] and device_parts("gpu+gpu") == ["gpu", "gpu"]
 
 
 @needs_compiled_model

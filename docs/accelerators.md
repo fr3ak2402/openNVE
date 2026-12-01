@@ -129,6 +129,10 @@ cpu+gpu: at the same time, 31 % on cpu, 69 % on gpu
 cpu+gpu: together: LiteRT holds Python's interpreter lock while the GPU / NPU computes, so the other devices wait meanwhile (as in a workflow with a device list)
 ```
 
+A device can repeat: `gpu+gpu` runs two workers on the GPU (the notes call them `gpu` and
+`gpu 2`), as a workflow gives an accelerator two agent threads; it shows whether the GPU gets
+faster when the next input is ready while it still computes.
+
 The combination is only faster if it beats the best single device. With `.tflite` models on
 the GPU or NPU it rarely does: LiteRT's CompiledModel (2.4) keeps Python's interpreter lock while
 the accelerator computes, so the CPU worker waits in the meantime (here the "GPU" also used the
