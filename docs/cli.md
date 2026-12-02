@@ -162,6 +162,23 @@ their connections, weights and biases; see [looking inside a network](networks.m
 | `--unsafe` | Load Lambda layers without replacement |
 | `--json` | Everything as JSON (with histograms of the weights) |
 
+## `opennve evaluate <predictions> <reference>`
+
+Compares the events a workflow found with a labeled HDF5 recording, event by event; see
+[evaluating a workflow](workflows.md#evaluating-a-workflow-opennve-evaluate).
+
+| Option | Meaning |
+|---|---|
+| `--labels 2` | Target labels of the reference, for instance `2` or `1,2` (default: every label other than 0) |
+| `--predicted-labels 2` | Labels of the predictions that count as found (default: every label other than 0; without a label column every row) |
+| `--bin-ms 1000` | Time bins of the report |
+| `--start S`, `--end S` | Only this part of the reference (seconds), for instance the part the workflow processed |
+| `--time-offset auto` | µs added to the predicted time stamps; `auto` also tries the time base that starts at 0 |
+| `--any-polarity` | Match events without their polarity |
+| `--sort` | Sort the reference by time (reads it at once) |
+| `--output report.json` | Also save the report |
+| `--json` | Output the report as JSON |
+
 ## `opennve transfer <source>`
 
 Copies trained weights into another network with the same layers and checks them. Sources:

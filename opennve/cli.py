@@ -340,6 +340,28 @@ def _transfer(args) -> int:
     return 0 if report.ok else 1
 
 
+def _evaluate(args) -> int:
+    from .evaluation import evaluate_events
+
+    def numbers(text):
+        return None if text is None else [int(value) for value in text.split(",") if value.strip()]
+
+    try:
+        report = evaluate_events(
+            args.predictions, args.reference, labels=numbers(args.labels), predicted_labels=numbers(args.predicted_labels),
+            bin_ms=args.bin_ms, start_s=args.start, end_s=args.end,
+            time_offset="auto" if args.time_offset == "auto" else int(args.time_offset),
+            any_polarity=args.any_polarity, sort=args.sort,
+        )
+    except (FileNotFoundError, ValueError, ImportError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.output:
+        report.save(args.output)
+    print(json.dumps(report.to_dict(), indent=2) if args.json else report.text())
+    return 0
+
+
 def _network(args) -> int:
     from .networks.inspect import inspect_network, network_report
 
@@ -677,6 +699,25 @@ def main(argv=None) -> int:
     command.add_argument("--unsafe", action="store_true", help="load Lambda layers without replacement (Python bytecode)")
     command.add_argument("--json", action="store_true", help="output the summary as JSON")
     command.set_defaults(function=_network)
+
+    command = commands.add_parser(
+        "evaluate", help="compare the events a workflow found (CSV) with a labeled HDF5 recording: TP, FP, FN, TN, precision, recall",
+        epilog="examples: opennve evaluate output/insects_left.csv data/flight_labeled.h5; "
+               "opennve evaluate output/insects.csv data/flight.h5 --labels 2 --output output/evaluation.json",
+    )
+    command.add_argument("predictions", help="found events: CSV with a header (t, x, y, p, label) or HDF5, for instance from the write step")
+    command.add_argument("reference", help="labeled HDF5 recording (column l) with the true targets")
+    command.add_argument("--labels", help="target labels of the reference, for instance 2 or 1,2 (default: all labels other than 0)")
+    command.add_argument("--predicted-labels", help="labels of the predictions that count as found (default: all other than 0)")
+    command.add_argument("--bin-ms", type=float, default=1000.0, help="time bins of the report (default 1000 ms)")
+    command.add_argument("--start", type=float, help="evaluate from this time of the reference (s)")
+    command.add_argument("--end", type=float, help="evaluate up to this time of the reference (s)")
+    command.add_argument("--time-offset", default="auto", help="µs added to the predicted time stamps (default auto)")
+    command.add_argument("--any-polarity", action="store_true", help="match events without their polarity")
+    command.add_argument("--sort", action="store_true", help="sort the reference by time (reads it at once)")
+    command.add_argument("--output", help="also save the report as JSON")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_evaluate)
 
     command = commands.add_parser("list", help="list connected cameras")
     command.add_argument("--json", action="store_true", help="output JSON")

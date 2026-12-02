@@ -409,6 +409,13 @@ for step in opennve.run_agents(camera, agents, opennve.load_frame_configs("frame
         print(prediction.tile_id, prediction.label, prediction.score)
 ```
 
+### Evaluation
+
+| Function | Description |
+|---|---|
+| `evaluate_events(predictions, reference, labels=None, predicted_labels=None, bin_ms=1000, start_s=None, end_s=None, time_offset="auto", any_polarity=False, maps=False, progress=None, **hdf5_options)` | Compares found events (CSV / HDF5) with a labeled HDF5 recording event by event; `EvaluationReport` with `counts` (tp, fp, fn, tn), `metrics` (precision, recall, f1, iou, accuracy, specificity, fp_rate), `bins`, `labels`, `maps` (per pixel), `text()`, `to_dict()`, `save(path)` ([evaluating a workflow](workflows.md#evaluating-a-workflow-opennve-evaluate)) |
+| `read_predictions(path, labels=None)` | The found events of a CSV or HDF5 file (t, x, y, p) |
+
 ---
 
 ## Neural networks

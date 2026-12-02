@@ -4,6 +4,13 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Evaluation against labeled recordings
+
+- `opennve evaluate found.csv labeled.h5` / `opennve.evaluate_events()`: compares the events a
+  workflow wrote (CSV or HDF5) with a labeled HDF5 recording, event by event: true and false
+  positives, false negatives, true negatives, precision, recall, F1, IoU, accuracy, false positive
+  rate, per time bin and per label; time range, target labels, automatic time base, JSON report.
+
 ### Benchmark of whole workflows
 
 - `opennve benchmark-workflow workflows.json --settings cpu,gpu,gpu+cpu` /
