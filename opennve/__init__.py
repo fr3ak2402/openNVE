@@ -130,6 +130,8 @@ from .networks import (
     network_report,
     transfer_weights,
 )
+# evaluation
+from .evaluation import EvaluationReport, evaluate_events, read_predictions
 # workflows
 from .workflows import (
     Step,
@@ -245,6 +247,9 @@ __all__ = [
     "benchmark_agent",
     "benchmark_report",
     "benchmark_workflow",
+    "evaluate_events",
+    "EvaluationReport",
+    "read_predictions",
     "benchmark_workflow_report",
     "quantize_agent",
     "quantize_report",

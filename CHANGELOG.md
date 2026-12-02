@@ -4,6 +4,13 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Evaluation against labeled recordings
+
+- `opennve evaluate found.csv labeled.h5` / `opennve.evaluate_events()`: compares the events a
+  workflow wrote (CSV or HDF5) with a labeled HDF5 recording, event by event: true and false
+  positives, false negatives, true negatives, precision, recall, F1, IoU, accuracy, false positive
+  rate, per time bin and per label; time range, target labels, automatic time base, JSON report.
+
 ### Benchmark of whole workflows
 
 - `opennve benchmark-workflow workflows.json --settings cpu,gpu,gpu+cpu` /
@@ -13,6 +20,22 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   frame generation and the model alone. Options for the recording, the GPU precision, the CPU
   cores and a quick run; the outputs and `benchmark.json` go to `output/benchmark_<date>_<time>/`.
 - The `write` step reports the files it wrote in the workflow statistics (`files`).
+
+### Looking inside a network
+
+- `opennve network <model>` / `opennve.inspect_network()`: the layers of a model, their
+  connections, output shapes, configuration, weights and biases (statistics, histograms, values).
+  Keras models (subclassed ones such as `UNet` are traced, so the skip connections appear),
+  TensorFlow Lite models (operators, int8 weights with scale and zero point) and weight files.
+
+### System: Mac model names
+
+- `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,
+  `MacBook Pro (14-inch, 2024)`; from the device tree of Apple silicon, else `system_profiler`
+  without the year) instead of the identifier; `model_identifier` keeps it (`Mac16,9`).
+  `opennve system` shows both.
+
+## [1.2.0] - unreleased
 
 ### Benchmark: devices at the same time
 
@@ -125,20 +148,6 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - Softmax of channels-first (`"layout": "nchw"`) segmentation outputs is taken along the class
   axis (it was taken along the width for tiles at the edges and for `result.outputs`);
   `opennve benchmark` compares the classes of such outputs along the class axis as well
-
-### Looking inside a network
-
-- `opennve network <model>` / `opennve.inspect_network()`: the layers of a model, their
-  connections, output shapes, configuration, weights and biases (statistics, histograms, values).
-  Keras models (subclassed ones such as `UNet` are traced, so the skip connections appear),
-  TensorFlow Lite models (operators, int8 weights with scale and zero point) and weight files.
-
-### System: Mac model names
-
-- `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,
-  `MacBook Pro (14-inch, 2024)`; from the device tree of Apple silicon, else `system_profiler`
-  without the year) instead of the identifier; `model_identifier` keeps it (`Mac16,9`).
-  `opennve system` shows both.
 
 ## [1.1.0] - 2026-11-20
 
