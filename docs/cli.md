@@ -117,6 +117,29 @@ opennve benchmark config/agents.json --devices cpu,gpu,cpu+gpu           # also 
 | `--inputs` | Number of inputs (default: all tiles of the windows, or 64 random inputs) |
 | `--json` | Output as JSON |
 
+## `opennve benchmark-workflow <workflows.json>`
+
+Runs a workflow once per device setting of its agents (`cpu`, `gpu`, `gpu+cpu`, `npu`, `npu+cpu`) and
+compares time, tiles per second and the written events; before that it measures the frames and the
+model alone. See [whole workflows](accelerators.md#whole-workflows-opennve-benchmark-workflow).
+
+```sh
+opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu --recording data/x.h5
+opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quick check: 10 blocks, no model measurement
+```
+
+| Option | Meaning |
+|---|---|
+| `--workflow` | Workflow name (default: the default workflow) |
+| `--settings` | Settings, comma separated (default: all this computer can run); `cpu` runs first as the reference |
+| `--recording` | Recording instead of the path of the first step |
+| `--precision` | GPU precision: `fp16` (default) or `fp32` (the results of the CPU) |
+| `--cpus` | CPU cores to use (default: all) |
+| `--quick` | Only the first 10 blocks of the source |
+| `--skip-model` | Skip the frame and model measurements |
+| `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
+| `--json` | Print the report as JSON |
+
 ## `opennve quantize <agents.json>`
 
 int8 TensorFlow Lite model of an agent's Keras model, calibrated (or with `--qat` trained) with

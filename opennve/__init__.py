@@ -131,6 +131,8 @@ from .networks import (
 # workflows
 from .workflows import (
     Step,
+    benchmark_workflow,
+    benchmark_workflow_report,
     WorkItem,
     Workflow,
     WorkflowConfig,
@@ -240,6 +242,8 @@ __all__ = [
     "load_agents",
     "benchmark_agent",
     "benchmark_report",
+    "benchmark_workflow",
+    "benchmark_workflow_report",
     "quantize_agent",
     "quantize_report",
     "litert_accelerators",

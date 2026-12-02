@@ -102,6 +102,11 @@ class WriteStep(Step):
             self.written[str(path)] = self.written.get(str(path), 0) + (1 if self.params["format"] == "jsonl" else len(item.events if item.events is not None else item.block))
         return item
 
+    def statistics_details(self):
+        """files: {path: rows (CSV, HDF5) or lines (JSON lines)} written by this step."""
+        with self._lock:
+            return {"files": dict(self.written)}
+
     def close(self):
         with self._lock:
             for handle, _ in self._files.values():
