@@ -46,7 +46,7 @@ Camera ──► EventCamera ──► Filter ──► CameraPacket  (events in
 - **Read:** `camera.events()` yields packets of filtered events, `camera.windows()` yields time windows
 - **Recordings:** `opennve.open_raw("recording.raw")` and `opennve.open_hdf5("recording.h5")` (x, y, p, t and labels l) read recordings with the same interface; `opennve.open_recording(path)` chooses by the file type
 - **Agents:** TensorFlow and TensorFlow Lite models (`agents.json`) run on the tiles or frames of every window: `opennve.run_agents(camera, agents, frame_configs)`; classification or segmentation (pixels per class with frame coordinates)
-- **Workflows:** steps such as collect → frames → tiles → neural network → save, each in its own threads: `opennve workflow run workflows.json`
+- **Workflows:** steps such as collect → frames → tiles → neural network → save, each in its own threads: `opennve workflow run workflows.json`; `opennve evaluate` compares what a workflow found with a labeled recording (false positives, false negatives, precision, recall)
 - **Networks:** `opennve.Network` / `NeuralEngine` build (U-Net or own architectures), load, save and quantize models for the agents; `opennve quantize` makes int8 models from your recordings (with quantization aware training), `opennve transfer` copies trained weights into another network with the same layers
 - **Frames:** named frame configurations (`frames.json`), separate from the cameras; `camera.frames(config)` yields one frame tensor per window (time surface, binary or count), optionally split into tiles; `window.to_frame(...)` builds simple images
 
