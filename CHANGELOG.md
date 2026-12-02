@@ -21,6 +21,22 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   cores and a quick run; the outputs and `benchmark.json` go to `output/benchmark_<date>_<time>/`.
 - The `write` step reports the files it wrote in the workflow statistics (`files`).
 
+### Looking inside a network
+
+- `opennve network <model>` / `opennve.inspect_network()`: the layers of a model, their
+  connections, output shapes, configuration, weights and biases (statistics, histograms, values).
+  Keras models (subclassed ones such as `UNet` are traced, so the skip connections appear),
+  TensorFlow Lite models (operators, int8 weights with scale and zero point) and weight files.
+
+### System: Mac model names
+
+- `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,
+  `MacBook Pro (14-inch, 2024)`; from the device tree of Apple silicon, else `system_profiler`
+  without the year) instead of the identifier; `model_identifier` keeps it (`Mac16,9`).
+  `opennve system` shows both.
+
+## [1.2.0] - unreleased
+
 ### Benchmark: devices at the same time
 
 - `opennve benchmark --devices cpu,gpu,cpu+gpu` / `benchmark_agent(devices=["cpu+gpu"])`: a
@@ -132,20 +148,6 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - Softmax of channels-first (`"layout": "nchw"`) segmentation outputs is taken along the class
   axis (it was taken along the width for tiles at the edges and for `result.outputs`);
   `opennve benchmark` compares the classes of such outputs along the class axis as well
-
-### Looking inside a network
-
-- `opennve network <model>` / `opennve.inspect_network()`: the layers of a model, their
-  connections, output shapes, configuration, weights and biases (statistics, histograms, values).
-  Keras models (subclassed ones such as `UNet` are traced, so the skip connections appear),
-  TensorFlow Lite models (operators, int8 weights with scale and zero point) and weight files.
-
-### System: Mac model names
-
-- `system_info()["model"]` on a Mac is the name of “About This Mac” (`Mac Studio (2025)`,
-  `MacBook Pro (14-inch, 2024)`; from the device tree of Apple silicon, else `system_profiler`
-  without the year) instead of the identifier; `model_identifier` keeps it (`Mac16,9`).
-  `opennve system` shows both.
 
 ## [1.1.0] - 2026-11-20
 
