@@ -168,6 +168,40 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 
 The result (`item.events`) has the output format of the camera (for instance `x, y, p, t`) plus the label field.
 
+**`stereo`** (optional) – for two cameras (`camera` step with two cameras, ideally with the sync cable): pairs the blocks of both cameras that cover the same time and compares what the agent detected in each. Without this step both cameras are processed independently.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `agent` | – | Agent whose detections are compared |
+| `cameras` | `null` | `[left, right]` (`null`: the first two cameras that come); `left` is the camera on the left (for the disparity) |
+| `confirm` | `false` | Keep only detections both cameras saw: the others are deselected, so `require` and `label_events` after this step only see confirmed insects (fewer false positives) |
+| `max_dy` | `null` | Cameras side by side and rectified (an object lies in the same rows of both images): pair the objects of both cameras whose rows differ by at most this many pixels. `null`: only "both cameras saw something in this window" |
+| `min_disparity`, `max_disparity` | `0`, `null` | Allowed `x left - x right` of a pair (pixels) |
+| `focal_px`, `baseline_mm` | `null` | Focal length in pixels and distance of the cameras: distance of each pair = `focal_px * baseline_mm / disparity` (needs `max_dy`) |
+| `max_offset_ms` | `0` | Blocks whose start times differ by at most this much belong together (`0`: the same start, as with the sync cable) |
+| `max_held` | `32` | Blocks of one camera kept while waiting for the other (then passed on alone) |
+
+Objects are groups of neighbouring target pixels (segmentation) or neighbouring selected tiles (classification). The result is in `item.data["stereo"]` and in the JSON lines of `write`:
+
+```json
+"stereo": {"partner": "right", "side": "left", "windows": [
+    {"objects": 1, "both": true, "matches": [{"left": {"x": 152.0, "y": 80.5, "pixels": 81},
+     "right": {"x": 127.0, "y": 81.0, "pixels": 77}, "disparity": 25.0, "distance_mm": 2000.0}]}]}
+```
+
+A block without a block of the other camera (`"partner": null`) counts as seen by one camera only. The step runs in one thread and gets the blocks in order; `log` adds `stereo with right: 2/3 windows in both`, the statistics count `pairs`, `alone`, `confirmed` and `unconfirmed` windows.
+
+```json
+{"type": "camera", "cameras": ["left", "right"], "block_ms": 1000},
+{"type": "windows", "count": 3, "overlap_ms": 200},
+{"type": "frames", "frame": "tiles80"},
+{"type": "agent", "agent": "insects"},
+{"type": "stereo", "agent": "insects", "confirm": true},
+{"type": "require", "agent": "insects"},
+{"type": "label_events", "agent": "insects", "label": 1},
+{"type": "write", "format": "csv", "path": "output/{workflow}_{camera}_{date}_{time}.csv"}
+```
+
 **`log`** – prints one line per item, in the order of the items (one thread): block, events, windows, tiles, positive windows and pixels per agent, step timings (`"timings": false` hides them; `"agent"` limits the output to one agent).
 
 **`callback`** – calls a Python function (only from code, see below).
@@ -289,6 +323,7 @@ class DenoiseFrames(opennve.Step):
         ...
 
     def process(self, item):               # per item; return None to drop it
+                                           # (or a list: items kept back earlier, see flush)
         for frames in item.frames:
             for frame in frames.values():
                 ...
@@ -298,7 +333,7 @@ class DenoiseFrames(opennve.Step):
         ...
 ```
 
-Then `{"type": "denoise_frames", "kernel": 5, "threads": 2}` works in `workflows.json`. Sources set `kind = "source"` and implement `items(stop_event)` (a generator of `WorkItem`), sinks set `kind = "sink"`. `opennve.list_steps()` lists all registered step types. A step has access to `self.context` (workflow name, configuration files, `context.frame_config(name)`, `context.agent_config(name)`, `context.log(message)`).
+Then `{"type": "denoise_frames", "kernel": 5, "threads": 2}` works in `workflows.json`. A step that has to wait for other items (like `stereo` for the block of the other camera) returns a list from `process()`: the items it passes on now (an empty list keeps the item for later), and the rest from `flush()` at the end. Sources set `kind = "source"` and implement `items(stop_event)` (a generator of `WorkItem`), sinks set `kind = "sink"`. `opennve.list_steps()` lists all registered step types. A step has access to `self.context` (workflow name, configuration files, `context.frame_config(name)`, `context.agent_config(name)`, `context.log(message)`).
 
 ## Migration from the previous workflow engine
 

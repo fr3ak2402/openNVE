@@ -69,6 +69,8 @@ The secondaries must be ready before the primary starts its clock. `open_cameras
 
 With synchronized clocks, the [time windows](time-windows.md) of all cameras have the same boundaries. Windows with the same `start_t` belong together.
 
+In a workflow, a `camera` step with two cameras processes each camera on its own. The optional step [`stereo`](workflows.md) pairs their blocks of the same time and compares the detections: `"confirm": true` keeps only insects both cameras saw; with `max_dy` (cameras side by side) it pairs the objects and gives disparity and distance.
+
 > **Not verified for the SE1-S4:** the driver uses the sync input and output pins of the Prophesee EVK4. Check the synchronization once: with a correct connection, the time offset between the cameras stays constant over minutes instead of slowly growing.
 
 ## USB and power
