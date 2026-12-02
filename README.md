@@ -42,6 +42,7 @@ Open Neuromorphic Vision Engine: a Python library to find, configure and read ev
 - **Free chains of steps** in `workflows.json`: camera / recording → time windows → frames → tiles → agents → filter → label events → log / callback / write (CSV, HDF5, JSONL) or collect; own steps can be registered.
 - **Multithreaded:** every step in its own threads, results in the original order; threads sized automatically to the CPU cores (`"threads": "auto"`), several agent instances in parallel.
 - **Run** from Python or the command line (`opennve workflow run workflows.json`), stop with `stop`; statistics per step at the end, thread overview (`opennve workflow threads`).
+- **Evaluate** what a workflow found against a labeled HDF5 recording, event by event: true / false positives, false negatives, precision, recall, F1, per time bin and label (`opennve evaluate found.csv labeled.h5`).
 
 ### System and tools
 - **System information:** operating system, processor, CPU cores, RAM, GPUs and NPUs (`opennve system`, `opennve.system_info()`).
@@ -139,6 +140,7 @@ opennve recording recording.raw      # information and statistics of a .raw or H
 opennve benchmark agents.json        # agents on CPU / GPU / NPU: speed and agreement
 opennve quantize agents.json --agent unet --data recording.h5 --frames frames.json --qat   # int8 model
 opennve transfer unet.weights.h5 --to UNet --reference original.keras --output unet.keras   # trained weights
+opennve evaluate output/insects.csv data/labeled.h5 --labels 2   # TP / FP / FN, precision, recall
 opennve plugin list                  # installed and installable plugins (Hailo, Kria DPU)
 ```
 

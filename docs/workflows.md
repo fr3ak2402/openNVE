@@ -186,6 +186,43 @@ The result (`item.events`) has the output format of the camera (for instance `x,
 
 Several sinks are possible, for instance a CSV and a JSON lines file.
 
+## Evaluating a workflow (`opennve evaluate`)
+
+Run a workflow over a **labeled** recording (an HDF5 file with the column `l`, for instance 2 =
+insect) and compare the events it wrote with the labels, event by event:
+
+```sh
+opennve evaluate output/insects_left.csv data/flight_labeled.h5 --labels 2 --output output/evaluation.json
+```
+
+Every event of the recording is matched with the written events by its time stamp, position and
+polarity:
+
+| | found (in the CSV) | not found |
+|---|---|---|
+| **target** (label 2) | true positive (TP) | false negative (FN) |
+| **no target** | false positive (FP) | true negative (TN) |
+
+The report gives precision (found events that are targets), recall (target events found), F1, IoU,
+accuracy and the false positive rate, plus the counts per time bin and per label of the reference,
+and warns if many written events are not in the recording (another recording, another time base).
+
+- The predictions are a CSV with a header (as the `write` step writes it) or an HDF5 file. With a
+  label column (`label_events`) only the rows with a label other than 0 count as found, so
+  `"only_labeled": false` works too.
+- Events the workflow dropped (filters, `require`, blocks without detection) count as not found.
+- If the workflow processed only a part of the recording (`max_blocks`), give that part with
+  `--start` / `--end`.
+
+In Python:
+
+```python
+report = opennve.evaluate_events("output/insects_left.csv", "data/flight_labeled.h5", labels=[2])
+print(report.text())
+report.metrics["recall"], report.counts.fp, report.bins, report.labels
+report.save("output/evaluation.json")
+```
+
 ## Multithreading
 
 - Every step runs in its own thread; `"threads": n` starts n threads for that step. Each thread has its own step instance, so every `agent` thread has its own model.
