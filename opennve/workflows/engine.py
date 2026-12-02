@@ -568,10 +568,19 @@ class Workflow:
                 stage.statistics.seconds += elapsed
                 if result is None:
                     stage.statistics.dropped += 1
+            if isinstance(result, list):  # items kept back earlier, passed on now
+                value.timings[stage.name] = value.timings.get(stage.name, 0.0) + elapsed
+                emit(result)
+                return
             if result is not None:
                 result.timings[stage.name] = result.timings.get(stage.name, 0.0) + elapsed
             if position < len(self._stages) - 1:
                 self._put(position, result if result is not None else _Skip(value.index))
+
+        def emit(items):
+            for item in items:
+                if position < len(self._stages) - 1:
+                    self._put(position, item)
 
         while True:
             value = source.get()
@@ -590,6 +599,8 @@ class Workflow:
         try:
             for index in sorted(pending):  # items after a gap (only if a source skipped indices)
                 handle(pending[index])
+            if step is not None and not self._errors:
+                emit(step.flush())
         except BaseException as error:  # noqa: BLE001
             self._fail(error, stage)
         if step is not None:

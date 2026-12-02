@@ -80,6 +80,7 @@ class WorkItem:
                 }
                 for index, window in enumerate(self.windows)
             ],
+            **({"stereo": self.data["stereo"]} if "stereo" in self.data else {}),
             "output_events": None if self.events is None else int(len(self.events)),
             "timings": {name: round(seconds, 6) for name, seconds in self.timings.items()},
         }
