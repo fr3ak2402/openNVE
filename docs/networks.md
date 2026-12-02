@@ -276,6 +276,44 @@ int8 model runs like every `.tflite` (`"model": "models/unet_int8.tflite"`), and
 `opennve benchmark` compares it with the float model. In Python:
 `opennve.quantize_agent(config, recordings, frame_config, output, qat=True, epochs=10)`.
 
+## Looking inside a network: `opennve network`
+
+`opennve network` shows the layers of a model, how they are connected, and their weights and
+biases. [NeuroFlow](https://github.com/fr3ak2402/NeuroFlow) shows the same as a graph (page
+*Networks*).
+
+```sh
+opennve network models/unet.keras                        # all layers: type, output shape, parameters, inputs
+opennve network models/unet.keras --layer conv2d_1       # one layer: configuration and weight statistics
+opennve network models/unet.keras --layer conv2d_1 --values bias
+opennve network models/unet_int8.tflite --json           # everything as JSON
+```
+
+```text
+conv2d_1 (Conv2D), output [None, 80, 80, 16], 2,320 parameters
+  inputs      leaky_re_lu
+  filters     16
+  kernel_size [3, 3]
+  padding     same
+  kernel      3x3x16x16 float32: min -25.32, max 23.61, mean -0.003342, std 1.4
+  bias        16 float32: min -0.1364, max 0.02304, mean -0.00951, std 0.04095
+```
+
+| Format | What is shown |
+|---|---|
+| `.keras`, `.h5` (model), SavedModel | the layers with their configuration and weights. Layers connected in Python code (subclassed models such as `UNet`) are traced: the network runs once on zeros and records which layer, `concat`, `add` or `resize` gets which tensors, so the skip connections appear too |
+| `.tflite` | the operators (`CONV_2D`, `CONCATENATION`, `QUANTIZE`, …) and their constant tensors; int8 weights with their scale and zero point, as float values |
+| `.weights.h5`, `.h5` from `save_weights` | the layers with weights in order; a weight file has no connections |
+
+In Python:
+
+```python
+view = opennve.inspect_network("models/unet.keras")
+summary = view.summary()          # layers, inputs (connections), output shapes, parameters, weight statistics and histograms
+kernel = view.values("conv2d_1", "kernel")   # numpy array
+print(opennve.network_report(summary))
+```
+
 ## `NeuralEngine`
 
 A collection of named networks:
