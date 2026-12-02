@@ -13,10 +13,14 @@ from .engine import (
     save_workflow_configs,
     workflow_configs_from_data,
 )
+from .benchmark import available_settings, benchmark_workflow, benchmark_workflow_report
 from .item import WorkItem
 from .steps import Step, StepContext, list_steps, register_step, sub_window, window_bounds
 
 __all__ = [
+    "available_settings",
+    "benchmark_workflow",
+    "benchmark_workflow_report",
     "Step",
     "StepContext",
     "StepStatistics",
