@@ -30,6 +30,8 @@ dependencies = [
     # HDF5 event files (.h5 / .hdf5 with the columns x, y, p, t, l). h5py has no wheels for
     # Python 3.15 yet (building it needs the HDF5 library), so it is installed up to 3.14
     "h5py>=3.12; python_version < '3.15'",
+    # CPU and RAM usage in the benchmarks (opennve.UsageMonitor)
+    "psutil>=6",
     # Display (frame.to_image, examples), resizing of agent inputs
     "opencv-python>=4.10",
     # Agents: TensorFlow Lite models (.tflite) with LiteRT, on the CPU, the GPU (2.4: WebGPU on

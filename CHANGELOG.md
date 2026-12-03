@@ -11,6 +11,14 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   positives, false negatives, true negatives, precision, recall, F1, IoU, accuracy, false positive
   rate, per time bin and per label; time range, target labels, automatic time base, JSON report.
 
+### Usage of CPU, GPU and RAM in the benchmarks
+
+- `opennve benchmark --usage` and `opennve benchmark-workflow --usage` show the mean CPU, GPU and
+  RAM usage per device / setting (optional, off by default) (columns CPU, GPU, RAM; mean and maximum in the JSON report, also of the whole
+  computer). GPU load from Apple silicon (`ioreg`), NVIDIA (`nvidia-smi` / NVML) and AMD on Linux.
+  `opennve.UsageMonitor` measures any code. New dependency: `psutil`.
+- With `--usage` the model alone runs at least 2 seconds per device for enough samples (`--usage-seconds`).
+
 ### Two cameras in a workflow: step stereo
 
 - Optional step `stereo` for two cameras (with the sync cable): pairs their blocks of the same

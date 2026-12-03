@@ -52,8 +52,9 @@ The build number is written into the wheel when it is built (`tools/bundle_wheel
 | `memory_info()` | RAM in bytes: `{"total", "available", "limit"}` (`limit`: container memory limit, else `None`) |
 | `accelerators()` | GPUs and NPUs: list of `{"type": "gpu" or "npu", "name", "vendor", "memory", "driver"}` (`memory` in bytes, `None` if unknown or shared) |
 | `litert_accelerators()` | What the installed LiteRT supports: `{"version", "compiled_model", "gpu", "npu"}` |
+| `UsageMonitor(interval_s=0.25)` | `with UsageMonitor() as monitor: ...` samples CPU (process, system), GPU and RAM usage; `monitor.summary()` gives mean and maximum of each, `usage_text(summary)` one line ([usage](accelerators.md#usage-of-cpu-gpu-and-ram)) |
 | `benchmark_workflow(workflows, name=None, settings=None, recording=None, precision="fp16", cpus=None, blocks=None, model=True, output="output", say=None)` | Runs a workflow once per device setting (`cpu`, `gpu`, `gpu+cpu`, `npu`, `npu+cpu`) and compares time and written events; `benchmark_workflow_report(report)` formats it ([whole workflows](accelerators.md#whole-workflows-opennve-benchmark-workflow)) |
-| `benchmark_agent(config, devices, frames=None, count=0)` | Runs an agent on several devices (also together: `"cpu+gpu"`), returns speed and agreement per device; `benchmark_report(results)` formats them ([GPU and NPU](accelerators.md)) |
+| `benchmark_agent(config, devices, frames=None, count=0, usage_s=0)` | Runs an agent on several devices (also together: `"cpu+gpu"`), returns speed, agreement and, with `usage_s` > 0, CPU / GPU / RAM usage per device; `benchmark_report(results)` formats them ([GPU and NPU](accelerators.md)) |
 
 ---
 
