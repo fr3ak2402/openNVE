@@ -210,7 +210,7 @@ def _rows(path: str) -> collections.Counter:
 
 
 def run_setting(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
-                say: Say = _quiet) -> dict[str, typing.Any]:
+                say: Say = _quiet, usage: bool = False) -> dict[str, typing.Any]:
     """Runs the workflow once with the agents on the devices of the setting."""
     from .engine import Workflow
 
@@ -218,9 +218,19 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     workflow = Workflow(_workflow_config(config, agents, setting, recording, precision, cpus, blocks, folder))
     say(f"\n=== {setting} ===")
     say(workflow.thread_report())
+    from ..monitor import UsageMonitor, usage_text
+
     start = time.perf_counter()
-    workflow.run()
-    seconds = time.perf_counter() - start
+    if usage:
+        # one sample per second: the monitor thread takes Python's lock briefly each time
+        with UsageMonitor(interval_s=1.0) as monitor:
+            workflow.run()
+        seconds = time.perf_counter() - start
+        usage = monitor.summary()
+    else:
+        workflow.run()
+        seconds = time.perf_counter() - start
+        usage = None
     statistics = workflow.statistics()
     say(workflow.statistics_report())
     inputs: dict[str, int] = {}
@@ -235,6 +245,8 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     csv = next((path for path in files if path.endswith(".csv")), None)
     if csv:
         say(f"CSV: {csv}")
+    if usage:
+        say(f"Usage: {usage_text(usage)}")
     wanted = set(_devices(setting))
     used = {name.split("+")[0] for name in inputs}
     tiles = sum(inputs.values())
@@ -250,6 +262,7 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
         "files": files,
         "csv": csv,
         "threads": workflow.thread_plan(),
+        "usage": usage,
         "steps": statistics["steps"],
     }
 
@@ -285,6 +298,7 @@ def benchmark_workflow(
     model: bool = True,
     output="output",
     say: Say = _quiet,
+    usage: bool = False,
 ) -> dict[str, typing.Any]:
     """Runs a workflow once per device setting and compares time and results.
 
@@ -294,7 +308,9 @@ def benchmark_workflow(
     precision ("fp16" or "fp32"). cpus: CPU cores (None: all). blocks: only the first blocks of
     the source (a quick run). model: also measure the frames and the model alone. output: folder
     for benchmark_<date>_<time>/ with the outputs of each setting and benchmark.json. say: called
-    with the lines of the text report while it runs (print for the command line).
+    with the lines of the text report while it runs (print for the command line). usage: also measure
+    the CPU, GPU and RAM usage of each run and of the model alone (opennve.UsageMonitor; off by
+    default).
 
     Returns {"date", "system", "openNVE", "workflow", "recording", "precision", "settings",
     "frames", "model", "workflows" (one dict per setting), "comparison", "folder", "path"}.
@@ -349,13 +365,14 @@ def benchmark_workflow(
         devices = list(dict.fromkeys(device for setting in settings for device in _devices(setting)))
         say("\nModel alone (one model per device):")
         report["model"] = benchmark_agent(agent.copy(gpu_precision=precision), devices=devices,
-                                          frames=[window.frame(frame_config) for window in windows], count=512)
+                                          frames=[window.frame(frame_config) for window in windows], count=512,
+                                          usage_s=2.0 if usage else 0)
         say(benchmark_report(report["model"]))
 
     results = []
     for setting in settings:
         results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
-                                   folder / FOLDERS[setting], say))
+                                   folder / FOLDERS[setting], say, usage=usage))
     report["workflows"] = results
     report["comparison"] = compare(results)
     say("")
@@ -371,6 +388,7 @@ def benchmark_workflow(
 def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = False) -> str:
     """The comparison of the settings as text (table_only: without the system, frames and model)."""
     from ..agents import benchmark_report
+    from ..agents.benchmark import USAGE_NOTE, _usage_columns
 
     lines: list[str] = []
     if not table_only:
@@ -390,14 +408,19 @@ def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = 
     events = comparison.get("events")
     lines.append(f"Results ({events} events with {comparison['reference']}):" if events is not None
                  else f"Results (compared with {comparison['reference']}):")
-    lines.append(f"{'setting':<9} {'time':>8} {'tiles/s':>9} {'speed':>7}  {'same events':>11}  tiles per device")
+    measured = any(result.get("usage") for result in report["workflows"])  # usage columns only when measured
+    usage_header = f"{'CPU':>5} {'GPU':>5} {'RAM':>8}  " if measured else ""
+    lines.append(f"{'setting':<9} {'time':>8} {'tiles/s':>9} {'speed':>7}  {'same events':>11}  {usage_header}tiles per device")
     for result in report["workflows"]:
         devices = ", ".join(f"{name} {count}" for name, count in result["inputs_per_device"].items())
         if result["fell_back"]:
             devices += "  (device not available: ran on the CPU)"
         same = "-" if result.get("same_events") is None else f"{result['same_events'] * 100:.2f}%"
         lines.append(f"{result['setting']:<9} {result['seconds']:>7.1f}s {result['tiles_per_second'] or 0:>9.0f} "
-                     f"{result['speedup'] or 0:>6.2f}x  {same:>11}  {devices}")
+                     f"{result['speedup'] or 0:>6.2f}x  {same:>11}  "
+                     + (f"{_usage_columns(result.get('usage'))}  " if measured else "") + devices)
+    if any(result.get("usage") for result in report["workflows"]):
+        lines.append(USAGE_NOTE.replace("while the inputs ran", "while the workflow ran"))
     lines.append(f"\nFastest: {comparison['fastest']} ({comparison['fastest_speedup']:.2f}x compared with {comparison['reference']})")
     if any(result.get("same_events") is not None and result["same_events"] < 1 for result in report["workflows"]):
         lines.append("Different events: the GPU / NPU computes with lower precision (fp16, int8); "

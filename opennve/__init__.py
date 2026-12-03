@@ -130,6 +130,8 @@ from .networks import (
     network_report,
     transfer_weights,
 )
+# usage of CPU, GPU and RAM (benchmarks)
+from .monitor import UsageMonitor, usage_text
 # evaluation
 from .evaluation import EvaluationReport, evaluate_events, read_predictions
 # workflows
@@ -248,6 +250,8 @@ __all__ = [
     "benchmark_report",
     "benchmark_workflow",
     "evaluate_events",
+    "UsageMonitor",
+    "usage_text",
     "EvaluationReport",
     "read_predictions",
     "benchmark_workflow_report",
