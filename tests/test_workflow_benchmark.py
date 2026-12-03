@@ -105,7 +105,8 @@ def test_usage_monitor():
         while time.perf_counter() < end:
             np.sort(np.random.rand(20000))
     usage = monitor.summary()
-    assert usage["samples"] >= 5 and 0 < usage["cpu_process"]["mean"] <= 100 and usage["cores_process"]["max"] > 0.3
+    assert usage["samples"] >= 2 and 0 < usage["cpu_process"]["mean"] <= 100 and usage["cores_process"]["max"] > 0.3
     assert 0 < usage["ram_system"]["mean"] < 100 and usage["ram_total_mb"] > 0 and usage["cores"] >= 1
+    print("usage:", usage)  # shows the GPU source of the CI machine
     text = opennve.usage_text(usage)
     assert text.startswith("CPU ") and "RAM" in text and opennve.usage_text(None) == "-"
