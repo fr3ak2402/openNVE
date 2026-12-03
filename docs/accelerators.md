@@ -113,6 +113,31 @@ npu: NPU: not available, or it does not support all operations of UNet_float16.t
 as on the CPU. `--devices gpu,cpu` changes the order, `--json` gives the numbers as JSON. In Python:
 `opennve.benchmark_agent(config, devices=("cpu", "gpu", "cpu+gpu"), frames=frames)`.
 
+### Usage of CPU, GPU and RAM
+
+Both benchmarks also show how busy the computer was: the columns **CPU**, **GPU** and **RAM**
+(means over the measurement; the JSON report has mean and maximum of each). Here two CPU cores
+without a GPU:
+
+```text
+device   runs on    batch  ms/input  inputs/s  agreement     load    CPU   GPU      RAM
+cpu      cpu            8      0.01     84602   100.00 %      4ms    84%     -   560 MB
+gpu      gpu            8      0.09     11043    99.94 %    203ms    64%     -   664 MB
+```
+
+| Column | Meaning |
+|---|---|
+| CPU | load of all cores by openNVE (100 % = every core busy); the JSON also has `cores_process` (busy cores, 2.5 = two and a half) and `cpu_system` (the whole computer, other programs included) |
+| GPU | load of the whole GPU in percent, and `gpu_memory_mb`: Apple silicon (from `ioreg`, no administrator rights needed), NVIDIA (`nvidia-smi` or NVML), AMD on Linux; `-` where the system does not tell it (Intel GPUs, Windows without NVIDIA) |
+| RAM | memory of openNVE (resident set); the JSON also has `ram_system` (memory in use of the whole computer, percent and MB) |
+
+To have enough samples, the model alone runs at least 2 seconds per device (`usage_s`); the
+workflow benchmark measures the whole run of each setting and prints a line *Usage: CPU 52 %
+(1.0 cores), system 52 % · GPU 35 % · RAM 664 MB, system 10 %* after it. A GPU at 100 % with
+the CPU half idle says: more CPU agents (`gpu+cpu`) may help; a busy CPU with an idle GPU: the
+frames or the other steps are the limit, not the model. In Python: `opennve.UsageMonitor()`
+around any code.
+
 ### Devices at the same time: `cpu+gpu`
 
 `--devices cpu,gpu,cpu+gpu` also measures both devices together, as a workflow with
@@ -177,6 +202,8 @@ tiles. Measure on your own computer, the result depends on the model, the cores 
 - **Same events:** share of equal rows of the CSV files of the `write` steps, compared with the
   first setting (`cpu`). The GPU computes in float16 by default; `--precision fp32` gives the
   results of the CPU.
+- **CPU, GPU, RAM:** mean usage while the workflow of the setting ran (see
+  [above](#usage-of-cpu-gpu-and-ram)).
 - **Tiles per device:** inputs of the agents per device; *(device not available: ran on the CPU)*
   if a GPU or NPU was missing.
 - **Outputs:** `output/benchmark_<date>_<time>/` with a folder per setting (`cpu`, `gpu`, `cpu_gpu`,

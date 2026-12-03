@@ -67,6 +67,13 @@ def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
     saved = json.loads(pathlib.Path(report["path"]).read_text())
     assert saved["comparison"] == report["comparison"]
     assert "Fastest:" in opennve.benchmark_workflow_report(report)
+    # CPU, GPU and RAM usage per setting and for the model alone
+    for item in report["workflows"] + report["model"]:
+        usage = item["usage"]
+        assert usage["cpu_process"]["mean"] > 0 and usage["ram_process_mb"]["mean"] > 10 and usage["samples"] >= 1
+        assert "gpu" in usage and "gpu_source" in usage
+    assert report["model"][0]["usage"]["seconds"] >= 1.9  # repeated for enough samples
+    assert "Usage: CPU" in text and "CPU   GPU      RAM" in text.replace("  ", "  ")
 
 
 @needs_tflite
@@ -86,3 +93,19 @@ def test_available_settings():
     info = {"litert": {"compiled_model": True, "gpu": None, "npu": [{"name": "x", "sdk_installed": True}]}, "npus": [{"name": "x"}]}
     assert available_settings(info) == ["cpu", "npu", "npu+cpu"]
     assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu"}
+
+
+def test_usage_monitor():
+    import time
+
+    import numpy as np
+
+    with opennve.UsageMonitor(interval_s=0.05) as monitor:
+        end = time.perf_counter() + 0.5
+        while time.perf_counter() < end:
+            np.sort(np.random.rand(20000))
+    usage = monitor.summary()
+    assert usage["samples"] >= 5 and 0 < usage["cpu_process"]["mean"] <= 100 and usage["cores_process"]["max"] > 0.3
+    assert 0 < usage["ram_system"]["mean"] < 100 and usage["ram_total_mb"] > 0 and usage["cores"] >= 1
+    text = opennve.usage_text(usage)
+    assert text.startswith("CPU ") and "RAM" in text and opennve.usage_text(None) == "-"

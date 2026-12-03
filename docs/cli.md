@@ -115,6 +115,7 @@ opennve benchmark config/agents.json --devices cpu,gpu,cpu+gpu           # also 
 | `--recording`, `--frames`, `--frame` | Take the inputs from a recording (tiles of its frames) |
 | `--windows`, `--window-ms` | Number and length of the time windows read (default 20 × 40 ms) |
 | `--inputs` | Number of inputs (default: all tiles of the windows, or 64 random inputs) |
+| `--usage-seconds` | Run each device at least this long to measure the CPU, GPU and RAM usage (columns CPU, GPU, RAM; default 2, 0: not measured) |
 | `--json` | Output as JSON |
 
 ## `opennve benchmark-workflow <workflows.json>`

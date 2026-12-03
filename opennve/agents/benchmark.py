@@ -62,6 +62,7 @@ def benchmark_agent(
     count: int = 0,
     repeat: int = 3,
     seed: int = 0,
+    usage_s: float = 2.0,
 ) -> list[dict[str, typing.Any]]:
     """Runs the agent on the same inputs on every device.
 
@@ -72,8 +73,13 @@ def benchmark_agent(
     Returns one dict per device: requested, device (where it really ran; "cpu+gpu" for a
     combination), description, note (why another device was used), batch_size, load_ms,
     ms_per_input, inputs_per_second, agreement (share of equal arg-max classes compared with the
-    first device, 0..1), error; for a combination also shares ({device: share of the inputs}).
+    first device, 0..1), error; for a combination also shares ({device: share of the inputs});
+    usage: mean and maximum CPU, GPU and RAM usage while the inputs ran (opennve.UsageMonitor:
+    the runs repeat until they took usage_s seconds, so that there are enough samples; 0: not
+    measured).
     """
+    from ..monitor import UsageMonitor
+
     batch = _inputs(config, frames, count, seed)
     results = []
     reference = None
@@ -110,7 +116,13 @@ def benchmark_agent(
                 chunk = max(1, min(chunk, -(-len(batch) // (8 * len(agents)))))
             best = None
             outputs = None
-            for _ in range(max(1, repeat)):
+            monitor = UsageMonitor() if usage_s and usage_s > 0 else None
+            if monitor is not None:
+                monitor.start()
+            began = time.perf_counter()
+            runs = 0
+            while runs < max(1, repeat) or (monitor is not None and time.perf_counter() - began < usage_s):
+                runs += 1
                 start = time.perf_counter()
                 if len(agents) == 1:
                     pieces = [agents[0].predict_batch(batch[index : index + chunk])[0] for index in range(0, len(batch), chunk)]
@@ -123,6 +135,9 @@ def benchmark_agent(
                     best = elapsed
                     if len(agents) > 1:
                         result["shares"] = {part: done[part] / len(batch) for part in parts}
+            if monitor is not None:
+                monitor.stop()
+                result["usage"] = monitor.summary()
             result["ms_per_input"] = best * 1000 / len(batch)
             result["inputs_per_second"] = len(batch) / best if best else None
             layout = agents[0].layout
@@ -182,10 +197,28 @@ def _together(agents: list[Agent], parts: list[str], batch: np.ndarray, chunk: i
     return pieces, done
 
 
+USAGE_NOTE = ("CPU: mean load of all cores by openNVE, GPU: mean GPU load (whole GPU), "
+              "RAM: mean memory of openNVE while the inputs ran")
+
+
+def _usage_columns(usage: typing.Optional[dict]) -> str:
+    """CPU %, GPU % and RAM (MB) means for the tables, '-' where unknown."""
+    usage = usage or {}
+
+    def percent(name):
+        value = usage.get(name)
+        return f"{value['mean']:.0f}%" if value else "-"
+
+    ram = usage.get("ram_process_mb")
+    ram_text = f"{ram['mean']:.0f} MB" if ram else "-"
+    return f"{percent('cpu_process'):>5} {percent('gpu'):>5} {ram_text:>8}"
+
+
 def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
     width = max([8] + [len(result["requested"]) for result in results])
     runs_width = max([10] + [len(result.get("device") or "") for result in results])
-    lines = [f"{'device':<{width}} {'runs on':<{runs_width}} {'batch':>5} {'ms/input':>9} {'inputs/s':>9} {'agreement':>10} {'load':>8}"]
+    lines = [f"{'device':<{width}} {'runs on':<{runs_width}} {'batch':>5} {'ms/input':>9} {'inputs/s':>9} {'agreement':>10} {'load':>8}"
+             f"  {'CPU':>5} {'GPU':>5} {'RAM':>8}"]
     notes = []
     for result in results:
         if result.get("error"):
@@ -196,6 +229,7 @@ def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
         lines.append(
             f"{result['requested']:<{width}} {result['device']:<{runs_width}} {result.get('batch_size') or '-':>5} "
             f"{result['ms_per_input']:>9.2f} {result['inputs_per_second']:>9.0f} {agreement:>10} {result['load_ms']:>6.0f}ms"
+            f"  {_usage_columns(result.get('usage'))}"
         )
         if result.get("shares"):
             shares = ", ".join(f"{share * 100:.0f} % on {part}" for part, share in result["shares"].items())
@@ -204,5 +238,7 @@ def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
             notes.append(f"{result['requested']}: {result['note']}")
     inputs = results[0]["inputs"] if results else 0
     lines.append(f"{inputs} inputs; agreement: equal classes compared with {results[0]['requested'] if results else '-'}")
+    if any(result.get("usage") for result in results):
+        lines.append(USAGE_NOTE)
     lines.extend(notes)
     return "\n".join(lines)

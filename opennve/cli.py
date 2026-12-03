@@ -264,7 +264,7 @@ def _benchmark(args) -> int:
                     break
     devices = [device.strip() for device in args.devices.split(",") if device.strip()]
     print(f"agent {config.name}: {config.model_path.name}")
-    results = benchmark_agent(config, devices, frames=frames, count=args.inputs)
+    results = benchmark_agent(config, devices, frames=frames, count=args.inputs, usage_s=args.usage_seconds)
     if args.json:
         print(json.dumps(results, indent=4))
     else:
@@ -604,6 +604,8 @@ def main(argv=None) -> int:
     command.add_argument("--windows", type=int, default=20, help="time windows to read from the recording (default 20)")
     command.add_argument("--window-ms", type=float, default=40.0, help="window length in ms (default 40)")
     command.add_argument("--inputs", type=int, default=0, help="number of inputs (default: all of the windows, or 64 random)")
+    command.add_argument("--usage-seconds", type=float, default=2.0,
+                         help="run each device at least this long to measure CPU, GPU and RAM usage (0: not measured; default 2)")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_benchmark)
 
