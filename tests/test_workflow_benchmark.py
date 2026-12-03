@@ -1,6 +1,7 @@
 """benchmark_workflow: the same workflow once per device setting, compared with the CPU."""
 
 import json
+import sys
 import pathlib
 
 import pytest
@@ -124,4 +125,5 @@ def test_usage_monitor_without_psutil(monkeypatch):
             sum(range(10000))
     usage = monitor.summary()
     assert usage["psutil"] is False and usage["cpu_process"]["mean"] > 0
-    assert usage["ram_process_mb"]["mean"] > 20 and len(data) == 20
+    if sys.platform != "win32":  # Windows has neither /proc nor resource: only with psutil
+        assert usage["ram_process_mb"]["mean"] > 20 and len(data) == 20
