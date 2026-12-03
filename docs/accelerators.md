@@ -131,6 +131,11 @@ gpu      gpu            8      0.09     11043    99.94 %    203ms    64%     -  
 | GPU | load of the whole GPU in percent, and `gpu_memory_mb`: Apple silicon (from `ioreg`, no administrator rights needed), NVIDIA (`nvidia-smi` or NVML), AMD on Linux; `-` where the system does not tell it (Intel GPUs, Windows without NVIDIA) |
 | RAM | memory of openNVE (resident set); the JSON also has `ram_system` (memory in use of the whole computer, percent and MB) |
 
+CPU and RAM of the whole computer come from `psutil`, a dependency of openNVE. In an environment
+that was not updated after installing openNVE (for instance a checkout started with `PYTHONPATH`),
+`pip install psutil` adds them; without it the RAM column shows the memory of openNVE from
+`/proc` (Linux) or its peak (macOS).
+
 To have enough samples, the model alone runs at least 2 seconds per device (`usage_s`); the
 workflow benchmark measures the whole run of each setting and prints a line *Usage: CPU 52 %
 (1.0 cores), system 52 % · GPU 35 % · RAM 664 MB, system 10 %* after it. A GPU at 100 % with
