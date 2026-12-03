@@ -1,4 +1,4 @@
-# Publishes docs/ to the GitHub wiki of this repository (tools/docs_to_wiki.py).
+# Publishes docs/ and CHANGELOG.md to the GitHub wiki of this repository (tools/docs_to_wiki.py).
 # The wiki must exist: create the first page once in the Wiki tab of the repository.
 name: Wiki
 
@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "CHANGELOG.md"
       - "tools/docs_to_wiki.py"
       - ".github/workflows/wiki.yml"
   workflow_dispatch:
