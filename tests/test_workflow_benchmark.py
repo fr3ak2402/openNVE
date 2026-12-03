@@ -110,3 +110,18 @@ def test_usage_monitor():
     print("usage:", usage)  # shows the GPU source of the CI machine
     text = opennve.usage_text(usage)
     assert text.startswith("CPU ") and "RAM" in text and opennve.usage_text(None) == "-"
+
+
+def test_usage_monitor_without_psutil(monkeypatch):
+    """An environment without psutil still gets the CPU and the memory of openNVE."""
+    import opennve.monitor as monitor_module
+
+    monkeypatch.setattr(monitor_module, "psutil", None)
+    with opennve.UsageMonitor(interval_s=0.05) as monitor:
+        data = [bytearray(2**20) for _ in range(20)]
+        end = __import__("time").perf_counter() + 0.3
+        while __import__("time").perf_counter() < end:
+            sum(range(10000))
+    usage = monitor.summary()
+    assert usage["psutil"] is False and usage["cpu_process"]["mean"] > 0
+    assert usage["ram_process_mb"]["mean"] > 20 and len(data) == 20

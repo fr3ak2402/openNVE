@@ -15,8 +15,10 @@ A thread samples every interval_s:
   it without administrator rights: Apple silicon (IOAccelerator "Device Utilization %"), NVIDIA
   (nvidia-smi / NVML), AMD on Linux (gpu_busy_percent); else None ("gpu_source" says which)
 
-CPU and RAM need psutil (a dependency of openNVE); without it the process CPU comes from
-os.times() and the rest is None.
+The CPU and memory of the whole computer come from psutil (a dependency of openNVE). Without it
+(an environment that was not updated) the process CPU comes from os.times(), the process memory
+from /proc (Linux) or the peak of getrusage (macOS: "ram_process_mb" is then the peak so far), the
+memory of the computer from /proc/meminfo (Linux); "psutil" in the summary says which.
 """
 
 from __future__ import annotations
@@ -34,6 +36,39 @@ try:
     import psutil
 except ImportError:  # pragma: no cover - psutil is a dependency
     psutil = None
+
+
+# ------------------------------------------------------------------ memory without psutil
+
+
+def _process_memory_mb() -> typing.Optional[float]:
+    """Resident memory of this process in MB without psutil (Linux: current, else the peak)."""
+    try:
+        with open("/proc/self/statm") as file:
+            return int(file.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    try:
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return peak / 2**20 if platform.system() == "Darwin" else peak / 2**10  # bytes on macOS, KB elsewhere
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def _system_memory() -> typing.Optional[tuple[float, float, float]]:
+    """(percent in use, MB in use, MB total) of the computer without psutil (Linux only)."""
+    try:
+        values = {}
+        with open("/proc/meminfo") as file:
+            for line in file:
+                name, _, rest = line.partition(":")
+                values[name] = int(rest.split()[0]) / 1024  # kB -> MB
+        total, available = values["MemTotal"], values["MemAvailable"]
+        return (total - available) / total * 100, total - available, total
+    except (OSError, KeyError, ValueError, IndexError, ZeroDivisionError):
+        return None
 
 
 # ------------------------------------------------------------------ GPU
@@ -218,7 +253,13 @@ class UsageMonitor:
             try:
                 samples["ram_process_mb"].append(self._process.memory_info().rss / 2**20)
             except Exception:  # noqa: BLE001
-                pass
+                samples["ram_process_mb"].append(_process_memory_mb())
+        else:
+            samples["ram_process_mb"].append(_process_memory_mb())
+            system = _system_memory()
+            if system is not None:
+                samples["ram_system"].append(system[0])
+                samples["ram_system_mb"].append(system[1])
         if self.gpu is not None and self.gpu.source is not None:
             use, memory = self.gpu.read()
             samples["gpu"].append(use)
@@ -230,7 +271,12 @@ class UsageMonitor:
         result: dict[str, typing.Any] = {name: _stats(values) for name, values in self.samples.items()}
         result["cores"] = self.cores
         result["gpu_source"] = self.gpu.source if self.gpu is not None else None
-        result["ram_total_mb"] = round(psutil.virtual_memory().total / 2**20) if psutil is not None else None
+        if psutil is not None:
+            result["ram_total_mb"] = round(psutil.virtual_memory().total / 2**20)
+        else:
+            system = _system_memory()
+            result["ram_total_mb"] = round(system[2]) if system else None
+        result["psutil"] = psutil is not None
         result["seconds"] = round(self.seconds, 2)
         result["samples"] = len(self.samples["cpu_process"])
         return result
