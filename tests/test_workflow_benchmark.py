@@ -146,6 +146,7 @@ def test_apple_gpu_from_iokit_and_ioreg():
     assert _GpuReader().source == "apple"
 
 
+@needs_tflite
 def test_benchmark_without_usage(raw_file, tmp_path):  # noqa: F811
     report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], blocks=2,
                                         model=False, output=tmp_path / "output", usage=False)
