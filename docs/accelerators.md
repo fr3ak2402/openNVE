@@ -143,6 +143,11 @@ the CPU half idle says: more CPU agents (`gpu+cpu`) may help; a busy CPU with an
 frames or the other steps are the limit, not the model. In Python: `opennve.UsageMonitor()`
 around any code.
 
+The measurement costs almost nothing: one sample per second during a workflow, the GPU of a Mac
+read straight from IOKit (microseconds). Times of two runs differ by a few percent anyway
+(temperature, other programs); `--skip-usage` (workflow benchmark) or `--usage-seconds 0`
+(benchmark) turn it off for a comparison.
+
 ### Devices at the same time: `cpu+gpu`
 
 `--devices cpu,gpu,cpu+gpu` also measures both devices together, as a workflow with

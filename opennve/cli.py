@@ -231,7 +231,7 @@ def _benchmark_workflow(args) -> int:
     try:
         report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
                                     precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
-                                    model=not args.skip_model, output=args.output,
+                                    model=not args.skip_model, output=args.output, usage=not args.skip_usage,
                                     say=(lambda line: None) if args.json else print)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -624,6 +624,7 @@ def main(argv=None) -> int:
     command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
     command.add_argument("--quick", action="store_true", help="only the first 10 blocks of the source")
     command.add_argument("--skip-model", action="store_true", help="skip the frame and model measurements")
+    command.add_argument("--skip-usage", action="store_true", help="do not measure the CPU, GPU and RAM usage")
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_benchmark_workflow)

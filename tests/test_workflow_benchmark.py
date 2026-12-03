@@ -127,3 +127,27 @@ def test_usage_monitor_without_psutil(monkeypatch):
     assert usage["psutil"] is False and usage["cpu_process"]["mean"] > 0
     if sys.platform != "win32":  # Windows has neither /proc nor resource: only with psutil
         assert usage["ram_process_mb"]["mean"] > 20 and len(data) == 20
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="IOKit: macOS only")
+def test_apple_gpu_from_iokit_and_ioreg():
+    """The GPU load straight from IOKit agrees with ioreg (where the Mac has an accelerator)."""
+    from opennve.monitor import _GpuReader
+
+    ioreg = _GpuReader._apple()
+    iokit = _GpuReader._apple_iokit()
+    from_ioreg = ioreg()[0] if ioreg else None
+    if from_ioreg is None:
+        assert iokit is None or iokit()[0] is None
+        return
+    assert iokit is not None
+    use, memory = iokit()
+    assert use is not None and 0 <= use <= 100
+    assert _GpuReader().source == "apple"
+
+
+def test_benchmark_without_usage(raw_file, tmp_path):  # noqa: F811
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], blocks=2,
+                                        model=False, output=tmp_path / "output", usage=False)
+    assert report["workflows"][0]["usage"] is None
+    assert "Fastest:" in opennve.benchmark_workflow_report(report)

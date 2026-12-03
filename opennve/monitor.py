@@ -80,7 +80,8 @@ class _GpuReader:
     def __init__(self):
         self.source: typing.Optional[str] = None
         self._read: typing.Optional[typing.Callable[[], tuple[typing.Optional[float], typing.Optional[float]]]] = None
-        for name, probe in (("apple", self._apple), ("nvml", self._nvml), ("nvidia-smi", self._nvidia_smi), ("amd", self._amd)):
+        for name, probe in (("apple", self._apple_iokit), ("apple-ioreg", self._apple), ("nvml", self._nvml),
+                            ("nvidia-smi", self._nvidia_smi), ("amd", self._amd)):
             try:
                 reader = probe()
             except Exception:  # noqa: BLE001 - not this kind of GPU
@@ -101,6 +102,71 @@ class _GpuReader:
             return self._read()
         except Exception:  # noqa: BLE001 - a failed sample
             return None, None
+
+    @staticmethod
+    def _apple_iokit():
+        """The IOAccelerator statistics straight from IOKit (ctypes): microseconds per sample,
+        no process started (ioreg takes tens of milliseconds and a fork of this process)."""
+        if platform.system() != "Darwin":
+            return None
+        import ctypes
+
+        iokit = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/IOKit.framework/IOKit")
+        cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        void_p, uint32 = ctypes.c_void_p, ctypes.c_uint32
+        iokit.IOServiceMatching.restype = void_p
+        iokit.IOServiceMatching.argtypes = [ctypes.c_char_p]
+        iokit.IOServiceGetMatchingServices.restype = ctypes.c_int
+        iokit.IOServiceGetMatchingServices.argtypes = [uint32, void_p, ctypes.POINTER(uint32)]
+        iokit.IOIteratorNext.restype = uint32
+        iokit.IOIteratorNext.argtypes = [uint32]
+        iokit.IOObjectRelease.argtypes = [uint32]
+        iokit.IORegistryEntryCreateCFProperty.restype = void_p
+        iokit.IORegistryEntryCreateCFProperty.argtypes = [uint32, void_p, void_p, uint32]
+        cf.CFStringCreateWithCString.restype = void_p
+        cf.CFStringCreateWithCString.argtypes = [void_p, ctypes.c_char_p, uint32]
+        cf.CFDictionaryGetValue.restype = void_p
+        cf.CFDictionaryGetValue.argtypes = [void_p, void_p]
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [void_p, ctypes.c_int, void_p]
+        cf.CFRelease.argtypes = [void_p]
+        utf8 = 0x08000100
+        keys = {name: cf.CFStringCreateWithCString(None, name.encode(), utf8)
+                for name in ("PerformanceStatistics", "Device Utilization %", "In use system memory")}
+        iterator = uint32()
+        if iokit.IOServiceGetMatchingServices(0, iokit.IOServiceMatching(b"IOAccelerator"), ctypes.byref(iterator)) != 0:
+            return None
+
+        def number(dictionary, key):
+            value = cf.CFDictionaryGetValue(dictionary, keys[key])
+            if not value:
+                return None
+            result = ctypes.c_int64()
+            return result.value if cf.CFNumberGetValue(value, 4, ctypes.byref(result)) else None  # kCFNumberSInt64Type
+
+        def statistics(entry):
+            properties = iokit.IORegistryEntryCreateCFProperty(entry, keys["PerformanceStatistics"], None, 0)
+            if not properties:
+                return None, None
+            try:
+                use, memory = number(properties, "Device Utilization %"), number(properties, "In use system memory")
+            finally:
+                cf.CFRelease(properties)
+            return (float(use) if use is not None else None, memory / 2**20 if memory is not None else None)
+
+        entry = None
+        while True:  # the first accelerator with a utilization
+            candidate = iokit.IOIteratorNext(iterator.value)
+            if not candidate:
+                break
+            if entry is None and statistics(candidate)[0] is not None:
+                entry = candidate
+            else:
+                iokit.IOObjectRelease(candidate)
+        iokit.IOObjectRelease(iterator.value)
+        if entry is None:
+            return None
+        return lambda: statistics(entry)
 
     @staticmethod
     def _apple():
