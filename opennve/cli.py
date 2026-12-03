@@ -231,7 +231,7 @@ def _benchmark_workflow(args) -> int:
     try:
         report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
                                     precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
-                                    model=not args.skip_model, output=args.output, usage=not args.skip_usage,
+                                    model=not args.skip_model, output=args.output, usage=args.usage,
                                     say=(lambda line: None) if args.json else print)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -264,7 +264,8 @@ def _benchmark(args) -> int:
                     break
     devices = [device.strip() for device in args.devices.split(",") if device.strip()]
     print(f"agent {config.name}: {config.model_path.name}")
-    results = benchmark_agent(config, devices, frames=frames, count=args.inputs, usage_s=args.usage_seconds)
+    results = benchmark_agent(config, devices, frames=frames, count=args.inputs,
+                              usage_s=(args.usage_seconds or 2.0) if args.usage or args.usage_seconds else 0)
     if args.json:
         print(json.dumps(results, indent=4))
     else:
@@ -604,8 +605,9 @@ def main(argv=None) -> int:
     command.add_argument("--windows", type=int, default=20, help="time windows to read from the recording (default 20)")
     command.add_argument("--window-ms", type=float, default=40.0, help="window length in ms (default 40)")
     command.add_argument("--inputs", type=int, default=0, help="number of inputs (default: all of the windows, or 64 random)")
-    command.add_argument("--usage-seconds", type=float, default=2.0,
-                         help="run each device at least this long to measure CPU, GPU and RAM usage (0: not measured; default 2)")
+    command.add_argument("--usage", action="store_true", help="also measure the CPU, GPU and RAM usage of each device")
+    command.add_argument("--usage-seconds", type=float, default=None,
+                         help="with --usage: run each device at least this long for the measurement (default 2)")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_benchmark)
 
@@ -624,7 +626,7 @@ def main(argv=None) -> int:
     command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
     command.add_argument("--quick", action="store_true", help="only the first 10 blocks of the source")
     command.add_argument("--skip-model", action="store_true", help="skip the frame and model measurements")
-    command.add_argument("--skip-usage", action="store_true", help="do not measure the CPU, GPU and RAM usage")
+    command.add_argument("--usage", action="store_true", help="also measure the CPU, GPU and RAM usage of each setting")
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_benchmark_workflow)

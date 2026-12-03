@@ -13,11 +13,11 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ### Usage of CPU, GPU and RAM in the benchmarks
 
-- `opennve benchmark` and `opennve benchmark-workflow` show the mean CPU, GPU and RAM usage per
-  device / setting (columns CPU, GPU, RAM; mean and maximum in the JSON report, also of the whole
+- `opennve benchmark --usage` and `opennve benchmark-workflow --usage` show the mean CPU, GPU and
+  RAM usage per device / setting (optional, off by default) (columns CPU, GPU, RAM; mean and maximum in the JSON report, also of the whole
   computer). GPU load from Apple silicon (`ioreg`), NVIDIA (`nvidia-smi` / NVML) and AMD on Linux.
   `opennve.UsageMonitor` measures any code. New dependency: `psutil`.
-- The model alone runs at least 2 seconds per device for enough samples (`usage_s`).
+- With `--usage` the model alone runs at least 2 seconds per device for enough samples (`--usage-seconds`).
 
 ### Benchmark of whole workflows
 

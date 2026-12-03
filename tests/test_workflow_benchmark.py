@@ -42,7 +42,7 @@ needs_tflite = pytest.mark.skipif(not _has_tflite(), reason="needs LiteRT or Ten
 def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
     lines = []
     report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["gpu+cpu", "cpu"],
-                                        output=tmp_path / "output", say=lines.append)
+                                        output=tmp_path / "output", say=lines.append, usage=True)
     text = "\n".join(lines)
     # cpu first (the reference), then the others
     assert report["settings"] == ["cpu", "gpu+cpu"]
@@ -148,7 +148,8 @@ def test_apple_gpu_from_iokit_and_ioreg():
 
 @needs_tflite
 def test_benchmark_without_usage(raw_file, tmp_path):  # noqa: F811
+    """The usage is optional: off by default."""
     report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], blocks=2,
-                                        model=False, output=tmp_path / "output", usage=False)
+                                        model=False, output=tmp_path / "output")
     assert report["workflows"][0]["usage"] is None
     assert "Fastest:" in opennve.benchmark_workflow_report(report)
