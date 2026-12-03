@@ -210,7 +210,7 @@ def _rows(path: str) -> collections.Counter:
 
 
 def run_setting(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
-                say: Say = _quiet) -> dict[str, typing.Any]:
+                say: Say = _quiet, usage: bool = True) -> dict[str, typing.Any]:
     """Runs the workflow once with the agents on the devices of the setting."""
     from .engine import Workflow
 
@@ -221,10 +221,16 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     from ..monitor import UsageMonitor, usage_text
 
     start = time.perf_counter()
-    with UsageMonitor(interval_s=0.5) as monitor:
+    if usage:
+        # one sample per second: the monitor thread takes Python's lock briefly each time
+        with UsageMonitor(interval_s=1.0) as monitor:
+            workflow.run()
+        seconds = time.perf_counter() - start
+        usage = monitor.summary()
+    else:
         workflow.run()
-    seconds = time.perf_counter() - start
-    usage = monitor.summary()
+        seconds = time.perf_counter() - start
+        usage = None
     statistics = workflow.statistics()
     say(workflow.statistics_report())
     inputs: dict[str, int] = {}
@@ -239,7 +245,8 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     csv = next((path for path in files if path.endswith(".csv")), None)
     if csv:
         say(f"CSV: {csv}")
-    say(f"Usage: {usage_text(usage)}")
+    if usage:
+        say(f"Usage: {usage_text(usage)}")
     wanted = set(_devices(setting))
     used = {name.split("+")[0] for name in inputs}
     tiles = sum(inputs.values())
@@ -291,6 +298,7 @@ def benchmark_workflow(
     model: bool = True,
     output="output",
     say: Say = _quiet,
+    usage: bool = True,
 ) -> dict[str, typing.Any]:
     """Runs a workflow once per device setting and compares time and results.
 
@@ -300,7 +308,8 @@ def benchmark_workflow(
     precision ("fp16" or "fp32"). cpus: CPU cores (None: all). blocks: only the first blocks of
     the source (a quick run). model: also measure the frames and the model alone. output: folder
     for benchmark_<date>_<time>/ with the outputs of each setting and benchmark.json. say: called
-    with the lines of the text report while it runs (print for the command line).
+    with the lines of the text report while it runs (print for the command line). usage: measure
+    the CPU, GPU and RAM usage of each run and of the model alone (opennve.UsageMonitor).
 
     Returns {"date", "system", "openNVE", "workflow", "recording", "precision", "settings",
     "frames", "model", "workflows" (one dict per setting), "comparison", "folder", "path"}.
@@ -355,13 +364,14 @@ def benchmark_workflow(
         devices = list(dict.fromkeys(device for setting in settings for device in _devices(setting)))
         say("\nModel alone (one model per device):")
         report["model"] = benchmark_agent(agent.copy(gpu_precision=precision), devices=devices,
-                                          frames=[window.frame(frame_config) for window in windows], count=512)
+                                          frames=[window.frame(frame_config) for window in windows], count=512,
+                                          usage_s=2.0 if usage else 0)
         say(benchmark_report(report["model"]))
 
     results = []
     for setting in settings:
         results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
-                                   folder / FOLDERS[setting], say))
+                                   folder / FOLDERS[setting], say, usage=usage))
     report["workflows"] = results
     report["comparison"] = compare(results)
     say("")

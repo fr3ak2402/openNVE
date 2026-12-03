@@ -138,6 +138,7 @@ opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quic
 | `--cpus` | CPU cores to use (default: all) |
 | `--quick` | Only the first 10 blocks of the source |
 | `--skip-model` | Skip the frame and model measurements |
+| `--skip-usage` | Do not measure the CPU, GPU and RAM usage (one sample per second; on a Mac a few microseconds each) |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
