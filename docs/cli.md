@@ -115,7 +115,8 @@ opennve benchmark config/agents.json --devices cpu,gpu,cpu+gpu           # also 
 | `--recording`, `--frames`, `--frame` | Take the inputs from a recording (tiles of its frames) |
 | `--windows`, `--window-ms` | Number and length of the time windows read (default 20 × 40 ms) |
 | `--inputs` | Number of inputs (default: all tiles of the windows, or 64 random inputs) |
-| `--usage-seconds` | Run each device at least this long to measure the CPU, GPU and RAM usage (columns CPU, GPU, RAM; default 2, 0: not measured) |
+| `--usage` | Also measure the CPU, GPU and RAM usage of each device (columns CPU, GPU, RAM) |
+| `--usage-seconds` | With `--usage`: run each device at least this long for the measurement (default 2) |
 | `--json` | Output as JSON |
 
 ## `opennve benchmark-workflow <workflows.json>`
@@ -138,7 +139,7 @@ opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quic
 | `--cpus` | CPU cores to use (default: all) |
 | `--quick` | Only the first 10 blocks of the source |
 | `--skip-model` | Skip the frame and model measurements |
-| `--skip-usage` | Do not measure the CPU, GPU and RAM usage (one sample per second; on a Mac a few microseconds each) |
+| `--usage` | Also measure the CPU, GPU and RAM usage of each setting (one sample per second) |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 

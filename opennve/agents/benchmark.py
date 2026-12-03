@@ -62,7 +62,7 @@ def benchmark_agent(
     count: int = 0,
     repeat: int = 3,
     seed: int = 0,
-    usage_s: float = 2.0,
+    usage_s: float = 0.0,
 ) -> list[dict[str, typing.Any]]:
     """Runs the agent on the same inputs on every device.
 
@@ -74,9 +74,9 @@ def benchmark_agent(
     combination), description, note (why another device was used), batch_size, load_ms,
     ms_per_input, inputs_per_second, agreement (share of equal arg-max classes compared with the
     first device, 0..1), error; for a combination also shares ({device: share of the inputs});
-    usage: mean and maximum CPU, GPU and RAM usage while the inputs ran (opennve.UsageMonitor:
-    the runs repeat until they took usage_s seconds, so that there are enough samples; 0: not
-    measured).
+    usage (only with usage_s > 0, for instance 2): mean and maximum CPU, GPU and RAM usage while
+    the inputs ran (opennve.UsageMonitor: the runs repeat until they took usage_s seconds, so that
+    there are enough samples).
     """
     from ..monitor import UsageMonitor
 
@@ -217,8 +217,9 @@ def _usage_columns(usage: typing.Optional[dict]) -> str:
 def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
     width = max([8] + [len(result["requested"]) for result in results])
     runs_width = max([10] + [len(result.get("device") or "") for result in results])
+    measured = any(result.get("usage") for result in results)  # the usage columns only when measured
     lines = [f"{'device':<{width}} {'runs on':<{runs_width}} {'batch':>5} {'ms/input':>9} {'inputs/s':>9} {'agreement':>10} {'load':>8}"
-             f"  {'CPU':>5} {'GPU':>5} {'RAM':>8}"]
+             + (f"  {'CPU':>5} {'GPU':>5} {'RAM':>8}" if measured else "")]
     notes = []
     for result in results:
         if result.get("error"):
@@ -229,7 +230,7 @@ def benchmark_report(results: list[dict[str, typing.Any]]) -> str:
         lines.append(
             f"{result['requested']:<{width}} {result['device']:<{runs_width}} {result.get('batch_size') or '-':>5} "
             f"{result['ms_per_input']:>9.2f} {result['inputs_per_second']:>9.0f} {agreement:>10} {result['load_ms']:>6.0f}ms"
-            f"  {_usage_columns(result.get('usage'))}"
+            + (f"  {_usage_columns(result.get('usage'))}" if measured else "")
         )
         if result.get("shares"):
             shares = ", ".join(f"{share * 100:.0f} % on {part}" for part, share in result["shares"].items())

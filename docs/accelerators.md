@@ -115,8 +115,9 @@ as on the CPU. `--devices gpu,cpu` changes the order, `--json` gives the numbers
 
 ### Usage of CPU, GPU and RAM
 
-Both benchmarks also show how busy the computer was: the columns **CPU**, **GPU** and **RAM**
-(means over the measurement; the JSON report has mean and maximum of each). Here two CPU cores
+With `--usage`, both benchmarks also show how busy the computer was: the columns **CPU**, **GPU**
+and **RAM** (means over the measurement; the JSON report has mean and maximum of each). It is off
+by default, so that the times are measured without it. Here two CPU cores
 without a GPU:
 
 ```text
@@ -136,7 +137,7 @@ that was not updated after installing openNVE (for instance a checkout started w
 `pip install psutil` adds them; without it the RAM column shows the memory of openNVE from
 `/proc` (Linux) or its peak (macOS).
 
-To have enough samples, the model alone runs at least 2 seconds per device (`usage_s`); the
+To have enough samples, the model alone runs at least 2 seconds per device (`--usage-seconds`); the
 workflow benchmark measures the whole run of each setting and prints a line *Usage: CPU 52 %
 (1.0 cores), system 52 % · GPU 35 % · RAM 664 MB, system 10 %* after it. A GPU at 100 % with
 the CPU half idle says: more CPU agents (`gpu+cpu`) may help; a busy CPU with an idle GPU: the
@@ -145,8 +146,7 @@ around any code.
 
 The measurement costs almost nothing: one sample per second during a workflow, the GPU of a Mac
 read straight from IOKit (microseconds). Times of two runs differ by a few percent anyway
-(temperature, other programs); `--skip-usage` (workflow benchmark) or `--usage-seconds 0`
-(benchmark) turn it off for a comparison.
+(temperature, other programs).
 
 ### Devices at the same time: `cpu+gpu`
 
@@ -212,7 +212,7 @@ tiles. Measure on your own computer, the result depends on the model, the cores 
 - **Same events:** share of equal rows of the CSV files of the `write` steps, compared with the
   first setting (`cpu`). The GPU computes in float16 by default; `--precision fp32` gives the
   results of the CPU.
-- **CPU, GPU, RAM:** mean usage while the workflow of the setting ran (see
+- **CPU, GPU, RAM** (with `--usage`): mean usage while the workflow of the setting ran (see
   [above](#usage-of-cpu-gpu-and-ram)).
 - **Tiles per device:** inputs of the agents per device; *(device not available: ran on the CPU)*
   if a GPU or NPU was missing.
