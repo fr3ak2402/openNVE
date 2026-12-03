@@ -1,0 +1,257 @@
+"""Usage of CPU, GPU and RAM while something runs (for the benchmarks).
+
+    with opennve.UsageMonitor() as monitor:
+        ...                                  # the work to measure
+    monitor.summary()   # {"cpu_process": {"mean", "max"}, "cpu_system", "ram_process_mb", "ram_system", "gpu", ...}
+
+A thread samples every interval_s:
+
+- cpu_process: CPU time of this process (all its threads) as a share of all cores of the
+  computer, in percent; cores_process: the same in cores (2.5 = two and a half cores busy)
+- cpu_system: the whole computer (other programs included), in percent
+- ram_process_mb: memory of this process (resident set); ram_system: memory in use of the whole
+  computer, in percent (ram_system_mb in MB)
+- gpu: utilization of the GPU in percent, gpu_memory_mb: its memory in use, where the system tells
+  it without administrator rights: Apple silicon (IOAccelerator "Device Utilization %"), NVIDIA
+  (nvidia-smi / NVML), AMD on Linux (gpu_busy_percent); else None ("gpu_source" says which)
+
+CPU and RAM need psutil (a dependency of openNVE); without it the process CPU comes from
+os.times() and the rest is None.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import shutil
+import subprocess
+import threading
+import time
+import typing
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover - psutil is a dependency
+    psutil = None
+
+
+# ------------------------------------------------------------------ GPU
+
+
+class _GpuReader:
+    """Reads the GPU utilization (percent) and memory in use (MB) of the first GPU, if possible."""
+
+    def __init__(self):
+        self.source: typing.Optional[str] = None
+        self._read: typing.Optional[typing.Callable[[], tuple[typing.Optional[float], typing.Optional[float]]]] = None
+        for name, probe in (("apple", self._apple), ("nvml", self._nvml), ("nvidia-smi", self._nvidia_smi), ("amd", self._amd)):
+            try:
+                reader = probe()
+            except Exception:  # noqa: BLE001 - not this kind of GPU
+                reader = None
+            if reader is not None:
+                try:
+                    value = reader()
+                except Exception:  # noqa: BLE001
+                    value = (None, None)
+                if value[0] is not None:
+                    self.source, self._read = name, reader
+                    break
+
+    def read(self) -> tuple[typing.Optional[float], typing.Optional[float]]:
+        if self._read is None:
+            return None, None
+        try:
+            return self._read()
+        except Exception:  # noqa: BLE001 - a failed sample
+            return None, None
+
+    @staticmethod
+    def _apple():
+        if platform.system() != "Darwin" or not shutil.which("ioreg"):
+            return None
+        pattern_use = re.compile(r'"Device Utilization %"\s*=\s*(\d+)')
+        pattern_memory = re.compile(r'"In use system memory"\s*=\s*(\d+)')
+
+        def read():
+            text = subprocess.run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"], capture_output=True,
+                                  text=True, timeout=2).stdout
+            use = pattern_use.search(text)
+            memory = pattern_memory.search(text)
+            return (float(use.group(1)) if use else None, int(memory.group(1)) / 2**20 if memory else None)
+
+        return read
+
+    @staticmethod
+    def _nvml():
+        import pynvml  # nvidia-ml-py
+
+        pynvml.nvmlInit()
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+
+        def read():
+            use = pynvml.nvmlDeviceGetUtilizationRates(handle)
+            memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            return float(use.gpu), memory.used / 2**20
+
+        return read
+
+    @staticmethod
+    def _nvidia_smi():
+        command = shutil.which("nvidia-smi")
+        if not command:
+            return None
+
+        def read():
+            text = subprocess.run([command, "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+                                  capture_output=True, text=True, timeout=2).stdout
+            use, memory = (float(value) for value in text.splitlines()[0].split(",")[:2])
+            return use, memory
+
+        return read
+
+    @staticmethod
+    def _amd():
+        import glob
+
+        files = sorted(glob.glob("/sys/class/drm/card*/device/gpu_busy_percent"))
+        if not files:
+            return None
+        busy = files[0]
+        memory_file = busy.replace("gpu_busy_percent", "mem_info_vram_used")
+
+        def read():
+            with open(busy) as file:
+                use = float(file.read().strip())
+            memory = None
+            if os.path.exists(memory_file):
+                with open(memory_file) as file:
+                    memory = int(file.read().strip()) / 2**20
+            return use, memory
+
+        return read
+
+
+_gpu_reader: typing.Optional[_GpuReader] = None
+
+
+def _gpu() -> _GpuReader:
+    global _gpu_reader
+    if _gpu_reader is None:
+        _gpu_reader = _GpuReader()
+    return _gpu_reader
+
+
+# ------------------------------------------------------------------ monitor
+
+
+def _stats(values: list) -> typing.Optional[dict[str, float]]:
+    values = [value for value in values if value is not None]
+    if not values:
+        return None
+    return {"mean": round(float(sum(values) / len(values)), 1), "max": round(float(max(values)), 1)}
+
+
+class UsageMonitor:
+    """Samples CPU, GPU and RAM usage in a thread while it is entered (see the module)."""
+
+    def __init__(self, interval_s: float = 0.25, gpu: bool = True):
+        self.interval_s = interval_s
+        self.gpu = _gpu() if gpu else None
+        self.cores = os.cpu_count() or 1
+        self.samples: dict[str, list] = {name: [] for name in (
+            "cpu_process", "cores_process", "cpu_system", "ram_process_mb", "ram_system", "ram_system_mb", "gpu", "gpu_memory_mb")}
+        self.seconds = 0.0
+        self._stop = threading.Event()
+        self._thread: typing.Optional[threading.Thread] = None
+        self._process = psutil.Process() if psutil is not None else None
+
+    def _cpu_time(self) -> float:
+        times = os.times()
+        return times.user + times.system
+
+    def __enter__(self) -> "UsageMonitor":
+        self.start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.stop()
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._started = time.perf_counter()
+        self._last = (self._started, self._cpu_time())
+        if psutil is not None:
+            psutil.cpu_percent(None)  # starts the interval of the next call
+        self._thread = threading.Thread(target=self._run, name="opennve-usage", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._thread is None:
+            return
+        self._stop.set()
+        self._thread.join()
+        self._thread = None
+        self._sample()  # the last part
+        self.seconds = time.perf_counter() - self._started
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._sample()
+
+    def _sample(self) -> None:
+        now, cpu = time.perf_counter(), self._cpu_time()
+        wall = now - self._last[0]
+        if wall < 0.02:
+            return
+        busy = (cpu - self._last[1]) / wall  # cores
+        self._last = (now, cpu)
+        samples = self.samples
+        samples["cores_process"].append(busy)
+        samples["cpu_process"].append(min(100.0, busy / self.cores * 100))
+        if psutil is not None:
+            samples["cpu_system"].append(psutil.cpu_percent(None))
+            memory = psutil.virtual_memory()
+            samples["ram_system"].append(memory.percent)
+            samples["ram_system_mb"].append((memory.total - memory.available) / 2**20)
+            try:
+                samples["ram_process_mb"].append(self._process.memory_info().rss / 2**20)
+            except Exception:  # noqa: BLE001
+                pass
+        if self.gpu is not None and self.gpu.source is not None:
+            use, memory = self.gpu.read()
+            samples["gpu"].append(use)
+            samples["gpu_memory_mb"].append(memory)
+
+    def summary(self) -> dict[str, typing.Any]:
+        """Mean and maximum of each value ({"mean", "max"} or None), the GPU source, the number of
+        cores and the measured seconds."""
+        result: dict[str, typing.Any] = {name: _stats(values) for name, values in self.samples.items()}
+        result["cores"] = self.cores
+        result["gpu_source"] = self.gpu.source if self.gpu is not None else None
+        result["ram_total_mb"] = round(psutil.virtual_memory().total / 2**20) if psutil is not None else None
+        result["seconds"] = round(self.seconds, 2)
+        result["samples"] = len(self.samples["cpu_process"])
+        return result
+
+
+def usage_text(usage: typing.Optional[dict]) -> str:
+    """One line: CPU (process / system), GPU, RAM (process / system) as means."""
+    if not usage:
+        return "-"
+
+    def mean(name, unit="%", digits=0):
+        value = usage.get(name)
+        return "-" if not value else f"{value['mean']:.{digits}f}{unit}"
+
+    parts = [f"CPU {mean('cpu_process')} ({mean('cores_process', ' cores', 1)}), system {mean('cpu_system')}"]
+    parts.append(f"GPU {mean('gpu')}" if usage.get("gpu") else "GPU -")
+    ram = usage.get("ram_process_mb")
+    parts.append(f"RAM {ram['mean']:.0f} MB" if ram else "RAM -")
+    if usage.get("ram_system"):
+        parts[-1] += f", system {mean('ram_system')}"
+    return " · ".join(parts)
+
+
+__all__ = ["UsageMonitor", "usage_text"]
