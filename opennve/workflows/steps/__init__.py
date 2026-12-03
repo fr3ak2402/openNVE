@@ -36,6 +36,7 @@ from .processing import (
 )
 from .sinks import CollectStep, WriteStep
 from .sources import CameraSource, Hdf5Source, RawSource, RecordingSource
+from .stereo import StereoStep, find_objects, match_objects
 
 __all__ = [
     "COMMON_PARAMETERS",
@@ -52,11 +53,14 @@ __all__ = [
     "RequireStep",
     "Step",
     "StepContext",
+    "StereoStep",
     "TilesStep",
     "WindowsStep",
     "WriteStep",
+    "find_objects",
     "get_step_class",
     "list_steps",
+    "match_objects",
     "register_step",
     "sub_window",
     "window_bounds",

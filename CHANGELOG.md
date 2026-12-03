@@ -11,6 +11,15 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   positives, false negatives, true negatives, precision, recall, F1, IoU, accuracy, false positive
   rate, per time bin and per label; time range, target labels, automatic time base, JSON report.
 
+### Two cameras in a workflow: step stereo
+
+- Optional step `stereo` for two cameras (with the sync cable): pairs their blocks of the same
+  time and compares the agent's detections; `confirm` keeps only what both cameras saw; with
+  `max_dy` (side by side, rectified) pairs of objects with disparity and, with `focal_px` and
+  `baseline_mm`, distance. Result in `item.data["stereo"]`, the JSON lines and the log.
+- Steps may return a list of items from `process()` (items kept back and passed on later) and
+  pass on the rest in `flush()`.
+
 ### Benchmark of whole workflows
 
 - `opennve benchmark-workflow workflows.json --settings cpu,gpu,gpu+cpu` /

@@ -126,6 +126,9 @@ class Step:
 
     kind: "source" (creates items: items()), "process" (process(item) -> item or None) or
         "sink" (process(item), at the end of the workflow).
+    A process step may also return a list of items: items it kept back earlier (for instance to
+    wait for the block of another camera) and passes on now; an empty list keeps the item for
+    later. Such a step passes on what it still keeps in flush() at the end.
     PARAMETERS: allowed parameters with their defaults (plus "type", "name", "threads").
     DEFAULT_THREADS: threads without "threads" in the step configuration: a number or "auto".
     HEAVY: steps that keep the CPU cores busy (agents); the workflow splits the cores between them.
@@ -180,6 +183,10 @@ class Step:
 
     def process(self, item: WorkItem):
         return item
+
+    def flush(self) -> list[WorkItem]:
+        """Items kept back by process() (returned as a list), passed on at the end."""
+        return []
 
     def items(self, stop: threading.Event) -> typing.Iterator[WorkItem]:  # sources
         raise NotImplementedError
