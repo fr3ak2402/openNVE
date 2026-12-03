@@ -4,6 +4,7 @@ Converts docs/ into GitHub wiki pages.
 - docs/README.md becomes Home.md, the other pages get readable names (Quick-start.md, ...)
 - Links between pages are rewritten to wiki links (installation.md#x -> Installation#x)
 - Links to other repository files become absolute GitHub links
+- CHANGELOG.md of the repository becomes the page Changelog
 - _Sidebar.md (navigation) and _Footer.md are generated
 
 Usage:
@@ -33,11 +34,14 @@ PAGES = {
     "frames.md": ("Frames-and-tiles", "Frames and tiles"),
     "hdf5-files.md": ("HDF5-files", "HDF5 files"),
     "networks.md": ("Neural-networks", "Neural networks"),
-    "agents.md": ("Agents", "Agents (TensorFlow models)"),
+    "agents.md": ("Agents", "Agents (TensorFlow, TFLite, PyTorch)"),
+    "accelerators.md": ("Accelerators", "GPU and NPU"),
     "workflows.md": ("Workflows", "Workflows"),
+    "performance.md": ("Performance", "Performance"),
     "multiple-cameras.md": ("Multiple-cameras", "Multiple cameras"),
     "raw-files.md": ("RAW-files", "RAW files"),
     "cli.md": ("Command-line", "Command line"),
+    "plugins.md": ("Plugins", "Plugins"),
     "troubleshooting.md": ("Troubleshooting", "Troubleshooting"),
     "development.md": ("Development", "Development"),
 }
@@ -54,12 +58,18 @@ def page_name(file_name: str) -> str:
     return stem[:1].upper() + stem[1:]
 
 
-def rewrite_link(target: str, repository: str, branch: str) -> str:
+CHANGELOG = ROOT / "CHANGELOG.md"
+CHANGELOG_PAGE = "Changelog"
+
+
+def rewrite_link(target: str, repository: str, branch: str, base: pathlib.Path = DOCS) -> str:
     if re.match(r"^[a-z]+:", target) or target.startswith("#"):
         return target  # absolute URL, mailto:, or anchor on the same page
     path, _, anchor = target.partition("#")
     suffix = f"#{anchor}" if anchor else ""
-    resolved = (DOCS / path).resolve()
+    resolved = (base / path).resolve()
+    if resolved == CHANGELOG.resolve():
+        return CHANGELOG_PAGE + suffix
     if resolved.parent == DOCS.resolve() and resolved.suffix == ".md":
         return page_name(resolved.name) + suffix
     # Other repository files and folders
@@ -68,12 +78,12 @@ def rewrite_link(target: str, repository: str, branch: str) -> str:
     return f"https://github.com/{repository}/{kind}/{branch}/{relative}{suffix}"
 
 
-def convert(markdown: str, repository: str, branch: str) -> str:
+def convert(markdown: str, repository: str, branch: str, base: pathlib.Path = DOCS) -> str:
     # Do not touch links inside code blocks
     parts = re.split(r"(```.*?```)", markdown, flags=re.S)
     for index in range(0, len(parts), 2):
         parts[index] = LINK_PATTERN.sub(
-            lambda match: match.group(1) + rewrite_link(match.group(2), repository, branch) + match.group(3),
+            lambda match: match.group(1) + rewrite_link(match.group(2), repository, branch, base) + match.group(3),
             parts[index],
         )
     return "".join(parts)
@@ -99,10 +109,17 @@ def main() -> int:
         target.write_text(f"{GENERATED_MARKER}\n\n{content}", encoding="utf-8")
         print(f"{path.relative_to(ROOT)} -> {target.name}")
 
+    if CHANGELOG.exists():
+        content = convert(CHANGELOG.read_text(encoding="utf-8"), args.repository, args.branch, ROOT)
+        (args.wiki / f"{CHANGELOG_PAGE}.md").write_text(f"{GENERATED_MARKER}\n\n{content}", encoding="utf-8")
+        print(f"CHANGELOG.md -> {CHANGELOG_PAGE}.md")
+
     sidebar = ["**openNVE**", ""]
     for path in files:
         title = PAGES.get(path.name, (None, page_name(path.name).replace("-", " ")))[1]
         sidebar.append(f"- [{title}]({page_name(path.name)})")
+    if CHANGELOG.exists():
+        sidebar.append(f"- [Changelog]({CHANGELOG_PAGE})")
     (args.wiki / "_Sidebar.md").write_text(f"{GENERATED_MARKER}\n\n" + "\n".join(sidebar) + "\n", encoding="utf-8")
     (args.wiki / "_Footer.md").write_text(
         f"{GENERATED_MARKER}\n\nThis wiki is generated from "

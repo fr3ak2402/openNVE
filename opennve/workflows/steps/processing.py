@@ -465,6 +465,15 @@ class LogStep(Step):
                 p.pixel_count for results in item.results if name in results for p in results[name].selected
             )
             parts.append(f"{name}: {len(positive)}/{len(item.results)} windows, {pixels} pixels")
+        stereo = item.data.get("stereo")
+        if stereo is not None:
+            if stereo["partner"] is None:
+                parts.append("stereo: no partner")
+            else:
+                both = sum(1 for window in stereo["windows"] if window["both"])
+                matches = sum(len(window.get("matches", [])) for window in stereo["windows"])
+                parts.append(f"stereo with {stereo['partner']}: {both}/{len(stereo['windows'])} windows in both"
+                             + (f", {matches} pairs" if any("matches" in w for w in stereo["windows"]) else ""))
         if item.events is not None:
             parts.append(f"output events {len(item.events):,}")
         if self.params["timings"] and item.timings:
