@@ -286,10 +286,12 @@ Hailo-15H models run on the Hailo-10H). openNVE uses the same code for all of th
 **The model.** A `.hef` is compiled from a `.tflite` or ONNX model with the Hailo Dataflow
 Compiler (Hailo AI Software Suite, Linux x86 only, free account at the Hailo Developer Zone; the
 version must match the chip, see the table). The compiler quantizes the model (8 bit, single
-layers 16 bit; the Hailo-10H also 4 bit) with calibration data: use tiles of your recordings
-(for instance `agent.prepare(frame.tiles)` of a few hundred windows, saved with `numpy.save`), and
-compare the results with the `.tflite` model (`opennve benchmark`, or the CSV of a workflow) –
-quantization can change results. HailoRT converts the float32 inputs and outputs of openNVE to
+layers 16 bit; the Hailo-10H also 4 bit) with calibration data. `opennve compile --target
+hailo8l` does all of it on a Linux PC with the Dataflow Compiler: calibration tiles of your
+recordings, compiling, and a comparison of the quantized model with the float model, see
+[Models for Hailo and Kria](networks.md#models-for-hailo-and-kria-opennve-compile). Compare the
+results on the board too (`opennve benchmark`, or the CSV of a workflow) – quantization can change
+results. HailoRT converts the float32 inputs and outputs of openNVE to
 the quantized values and back, so the `preprocess` and `prediction` settings stay the same as for
 the `.tflite` model. Inputs and outputs are channels last (`nhwc`).
 
@@ -346,10 +348,12 @@ compiled Vitis AI models (`.xmodel`) on it with the Vitis AI Runtime (VART).
 `"backend": "auto"` picks the `vitis` backend for `.xmodel` files; `"device"` can be left out (or
 `"npu"`): an `.xmodel` runs only on the DPU.
 
-**The model.** An `.xmodel` is quantized and compiled on a PC (x86_64) with the Vitis AI 3.5
-Docker image (`vai_q_tensorflow2` / `vai_q_pytorch` with calibration tiles of your recordings,
-then `vai_c_tensorflow2` / `vai_c_xir` with the `arch.json` of the board's DPU, for the KV260
-`DPUCZDX8G/KV260/arch.json`). It runs only on the DPU configuration it was compiled for (the
+**The model.** An `.xmodel` is quantized and compiled on a PC (x86_64) with Vitis AI 3.5
+(`vai_q_tensorflow2` / `vai_q_pytorch` with calibration tiles of your recordings, then
+`vai_c_tensorflow2` / `vai_c_xir` with the `arch.json` of the board's DPU, for the KV260
+`DPUCZDX8G/KV260/arch.json`). `opennve compile --target kria` does it for Keras models with the
+Vitis AI TensorFlow 2 environment, see
+[Models for Hailo and Kria](networks.md#models-for-hailo-and-kria-opennve-compile). It runs only on the DPU configuration it was compiled for (the
 fingerprint must match, otherwise loading it gives a clear error). The network must compile into
 one DPU subgraph; leave out a final softmax / sigmoid (openNVE applies the activation of
 `"prediction"`). The inputs and outputs are converted from float32 to the 8 bit values of the DPU
@@ -393,11 +397,11 @@ the model on the DPU.
   CUDA (NVIDIA; AMD with the ROCm build), Apple MPS or Intel XPU, whichever the installed PyTorch
   supports (`opennve system` shows it). `"gpu_precision": "fp16"` runs with `torch.autocast`.
   PyTorch has no NPU support. See [Agents](agents.md#pytorch-models).
-- **Hailo**: only compiled `.hef` models; openNVE does not compile them (Hailo Dataflow
-  Compiler, see [Hailo](#hailo)). Not tested on Hailo hardware yet; Hailo-15 only with openNVE
+- **Hailo**: only compiled `.hef` models; `opennve compile` makes them on Linux x86_64 with the
+  Hailo Dataflow Compiler (see [Hailo](#hailo)). Not tested on Hailo hardware yet; Hailo-15 only with openNVE
   running on the Hailo-15.
-- **AMD Kria DPU**: only compiled `.xmodel` models with one DPU subgraph and one input; openNVE
-  does not compile them (Vitis AI, see [AMD Kria DPU](#amd-kria-dpu)). Not tested on a Kria
+- **AMD Kria DPU**: only compiled `.xmodel` models with one DPU subgraph and one input;
+  `opennve compile` makes them on Linux x86_64 with Vitis AI 3.5 (see [AMD Kria DPU](#amd-kria-dpu)). Not tested on a Kria
   board yet.
 - The **Apple Neural Engine** needs Core ML models.
 - `fp16` on the GPU can change the class of single pixels close to a decision boundary;
