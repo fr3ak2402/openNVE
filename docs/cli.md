@@ -153,6 +153,19 @@ recordings, usually the training data; reports how close it is to the original. 
 opennve quantize config/agents.json --agent prototyp --data "data/train/*.h5" --frames config/frames.json --qat --epochs 10
 ```
 
+## `opennve compile <agents.json>`
+
+Compiled model of an agent for Hailo (`.hef`: `--target hailo8l`, `hailo8`, `hailo10h`,
+`hailo15h` / `m` / `l`) or the DPU of AMD Kria boards (`.xmodel`: `--target kria`), calibrated
+with recordings; runs the vendor's compiler with its own Python (Linux x86_64 only) and reports
+how close the quantized model is to the float one. `--status` shows the compilers that were found.
+See [Models for Hailo and Kria](networks.md#models-for-hailo-and-kria-opennve-compile).
+
+```sh
+opennve compile --status
+opennve compile config/agents.json --agent prototyp --target hailo8l --data "data/train/*.h5" --frames config/frames.json --compiler-python ~/hailo-dfc/bin/python
+```
+
 ## `opennve network <model>`
 
 Shows the layers of a model (`.keras`, `.h5`, `.tflite`, SavedModel) or weight file (`.weights.h5`),

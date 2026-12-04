@@ -314,6 +314,69 @@ def _quantize(args) -> int:
     return 0
 
 
+def _compile(args) -> int:
+    import glob
+
+    from .agents import compile_agent, compile_report, compiler_status, load_agent_config
+    from .agents.compile import TARGETS
+    from .frames import load_frame_config
+
+    if args.status:
+        status = compiler_status(args.compiler_python if args.target and TARGETS[args.target].kind == "hailo" else None,
+                                 args.compiler_python if args.target == "kria" else None)
+        if args.json:
+            print(json.dumps(status, indent=4))
+            return 0
+        print("targets: " + ", ".join(f"{t['name']} ({t['label']})" for t in status["targets"]))
+        if not status["native"]:
+            print(status["reason"])
+            return 1
+        for kind in ("hailo", "vitis"):
+            found = status[kind]
+            print(f"{found['name']}: {found['version']} ({found['python']})" if found["python"] else found["error"])
+        return 0
+    if not args.agents or not args.target or not args.data or not args.frames:
+        print("opennve compile needs agents.json, --target, --data and --frames (or --status)", file=sys.stderr)
+        return 2
+    config = load_agent_config(args.agents, args.agent)
+    if config.frame is None and not args.frame:
+        print("the agent has no \"frame\": give the frame configuration with --frame", file=sys.stderr)
+        return 2
+    recordings = []
+    for pattern in args.data:
+        matches = sorted(glob.glob(pattern, recursive=True))
+        recordings.extend(matches or [pattern])
+    missing = [path for path in recordings if not os.path.exists(path)]
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    frame_config = load_frame_config(args.frames, args.frame or config.frame)
+    progress = None if args.json else (lambda message: print(message, flush=True))
+    try:
+        report = compile_agent(
+            config, recordings, frame_config, args.target, args.output, compiler_python=args.compiler_python,
+            samples=args.samples, validation=args.validation, window_ms=args.window_ms, stride=args.stride,
+            max_windows=args.max_windows, seed=args.seed, sampling=args.sampling, width=args.width, height=args.height,
+            optimization_level=args.optimization_level, compression_level=args.compression_level, arch=args.arch,
+            keep=args.keep, progress=progress,
+        )
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report, indent=4))
+    else:
+        print(compile_report(report))
+        output = pathlib.Path(report["output"])
+        try:
+            model = os.path.relpath(output, pathlib.Path(args.agents).resolve().parent)
+        except ValueError:
+            model = str(output)
+        print(f"\nagent with the compiled model: \"model\": \"{pathlib.Path(model).as_posix()}\" "
+              f"(runs on the {report['target_label']} with the plugin {'hailo' if output.suffix == '.hef' else 'vitis'})")
+    return 0
+
+
 def _transfer(args) -> int:
     from .networks import transfer_weights
 
@@ -669,6 +732,53 @@ def main(argv=None) -> int:
     command.add_argument("--seed", type=int, default=0, help="random seed for choosing the inputs (default 0)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_quantize)
+
+    from .agents.compile import TARGETS
+
+    command = commands.add_parser(
+        "compile", help="Hailo (.hef) or Kria DPU (.xmodel) model of an agent, calibrated with recordings (Linux x86_64, "
+                        "with the vendor's compiler)",
+        description="Writes the agent's float model with a fixed input size and runs the vendor's compiler with its own "
+                    "Python: Hailo Dataflow Compiler 3.x (hailo8l, hailo8) or 5.x (hailo10h, hailo15h / m / l), Vitis AI "
+                    "3.5 (kria: DPUCZDX8G B4096 of the KV260 / KR260). The compiler quantizes with inputs of the "
+                    "recordings; other inputs compare the quantized model with the float one.",
+        epilog="example: opennve compile agents.json --agent prototyp --target hailo8l --data \"data/*.h5\" --frames frames.json",
+    )
+    command.add_argument("agents", nargs="?", help="agent configuration file (agents.json); the agent's model is a .keras / "
+                                                   ".h5 / SavedModel / float .tflite")
+    command.add_argument("--target", choices=list(TARGETS), help="accelerator: " + ", ".join(
+        f"{t.name} ({t.label})" for t in TARGETS.values()))
+    command.add_argument("--status", action="store_true", help="show the targets and the compilers that were found")
+    command.add_argument("--agent", help="agent name (default: the first)")
+    command.add_argument("--data", nargs="+", help="recordings with typical data (.h5 / .hdf5 / .raw, globs allowed)")
+    command.add_argument("--frames", help="frame configuration file (frames.json)")
+    command.add_argument("--frame", help="frame configuration name (default: the agent's \"frame\")")
+    command.add_argument("--output", help="compiled model (default: <model>_<target>.hef / .xmodel next to the model)")
+    command.add_argument("--compiler-python",
+                         help="Python with the compiler (default: OPENNVE_HAILO_PYTHON / OPENNVE_VITIS_PYTHON, the Vitis "
+                              "AI conda env, python3 on PATH)")
+    command.add_argument("--samples", type=int, default=500, help="inputs for the calibration (default 500)")
+    command.add_argument("--validation", type=int, default=200,
+                         help="other inputs to compare with the float model (default 200; 0: no comparison)")
+    command.add_argument("--optimization-level", type=int, choices=range(0, 5),
+                         help="Hailo: optimization level of the Dataflow Compiler (0..4; default: the compiler's, levels "
+                              "above 1 want a GPU)")
+    command.add_argument("--compression-level", type=int, choices=range(0, 6),
+                         help="Hailo: compression level (0..5, 4 bit weights; default: the compiler's)")
+    command.add_argument("--arch", help="Kria: arch.json of the DPU (default /opt/vitis_ai/compiler/arch/DPUCZDX8G/KV260/arch.json)")
+    command.add_argument("--keep", help="folder for the intermediate files (float .tflite, graph, calibration inputs, "
+                                        "quantized model)")
+    command.add_argument("--sampling", choices=["auto", "random", "sequential"], default="auto",
+                         help="random: time windows at random places (default for HDF5); sequential: every --stride-th "
+                              "window (default for .raw)")
+    command.add_argument("--stride", type=int, default=5, help="sequential: use every n-th time window (default 5)")
+    command.add_argument("--width", type=int, help="sensor width if the HDF5 file does not store it (else estimated)")
+    command.add_argument("--height", type=int, help="sensor height if the HDF5 file does not store it (else estimated)")
+    command.add_argument("--window-ms", type=float, default=40.0, help="window length in ms (default 40)")
+    command.add_argument("--max-windows", type=int, help="use at most this many windows (default: all)")
+    command.add_argument("--seed", type=int, default=0, help="random seed for choosing the inputs (default 0)")
+    command.add_argument("--json", action="store_true", help="output the report (or --status) as JSON")
+    command.set_defaults(function=_compile)
 
     command = commands.add_parser(
         "transfer", help="copy trained weights into another network of the same layers and check them",
