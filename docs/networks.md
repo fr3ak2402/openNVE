@@ -276,6 +276,91 @@ int8 model runs like every `.tflite` (`"model": "models/unet_int8.tflite"`), and
 `opennve benchmark` compares it with the float model. In Python:
 `opennve.quantize_agent(config, recordings, frame_config, output, qat=True, epochs=10)`.
 
+## Models for Hailo and Kria: `opennve compile`
+
+`opennve compile` makes a compiled model for an accelerator from the agent's float model (`.keras`
+/ `.h5`, SavedModel or a float `.tflite`) and recordings, like `opennve quantize`: the vendor's
+compiler quantizes the network to 8 bit with inputs of your recordings (the agent's frame
+configuration and preprocessing) and compiles it for the chip.
+
+| `--target` | Chip, boards | Compiler | Model |
+|---|---|---|---|
+| `hailo8l` | Hailo-8L: Raspberry Pi AI Kit, AI HAT+ 13 TOPS | Hailo Dataflow Compiler 3.x | `.hef` |
+| `hailo8` | Hailo-8: AI HAT+ 26 TOPS, M.2 / PCIe | Hailo Dataflow Compiler 3.x | `.hef` |
+| `hailo10h` | Hailo-10H: AI HAT+ 2, M.2 | Hailo Dataflow Compiler 5.x | `.hef` |
+| `hailo15h`, `hailo15m`, `hailo15l` | Hailo-15 vision processors | Hailo Dataflow Compiler 5.x | `.hef` |
+| `kria` | DPU of AMD Kria boards (DPUCZDX8G B4096): KV260, KR260, K26 / K24 | Vitis AI 3.5 (TensorFlow 2) | `.xmodel` |
+
+```sh
+opennve compile --status                     # targets and the compilers that were found
+opennve compile config/agents.json --agent prototyp --target hailo8l --data "data/train/*.h5" --frames config/frames.json
+opennve compile config/agents.json --agent prototyp --target kria --data "data/train/*.h5" --frames config/frames.json
+```
+
+The report (numbers for illustration):
+
+```text
+agent prototyp: Hailo-8L model models/unet_hailo8l.hef
+  compiler:     Hailo Dataflow Compiler 3.31.0
+  input:        80 x 80 x 2
+  inputs:       500 calibration, 200 comparison (1043 windows of 3 recording(s))
+  agreement:    99.71 % of the classes equal to the float model
+  class 2:      IoU 96.3 %, found 97.8 % of 1520 pixels
+```
+
+**Linux x86_64 only.** The compilers exist only for Linux on x86_64 (not for macOS, Windows or
+ARM): compile on a Linux PC and copy the model to the board. They need a Python of their own, which
+is not the Python of openNVE (the Dataflow Compiler 3.x runs with Python 3.8 – 3.10, 5.x up to
+3.12; Vitis AI 3.5 with the Python 3.8 of its conda environment). openNVE starts them as a separate
+process with that Python:
+
+- **Hailo:** install the Dataflow Compiler (free account at the
+  [Hailo Developer Zone](https://hailo.ai/developer-zone/), wheel `hailo_dataflow_compiler-*.whl`)
+  into a virtual environment, for instance `~/hailo-dfc`, and give its Python:
+  `--compiler-python ~/hailo-dfc/bin/python` or `export OPENNVE_HAILO_PYTHON=~/hailo-dfc/bin/python`.
+  The version decides the chips: 3.x for Hailo-8 / 8L, 5.x for Hailo-10H / 15.
+- **Kria:** Vitis AI 3.5 with TensorFlow 2 (`vitis-ai-tensorflow2` conda environment; on a Linux
+  PC with the [Vitis AI](https://xilinx.github.io/Vitis-AI/3.5/html/) installation). openNVE finds
+  `/opt/vitis_ai/conda/envs/vitis-ai-tensorflow2/bin/python` itself, otherwise give it with
+  `--compiler-python` or `OPENNVE_VITIS_PYTHON`. `vai_c_tensorflow2` must be next to that Python
+  or on the PATH. `--arch` selects another DPU (default: the `arch.json` of the KV260,
+  DPUCZDX8G B4096, also for the KR260 and the K26 / K24 SOMs).
+
+Without a compiler openNVE finds Pythons on the PATH and says what is missing.
+
+**What happens.** openNVE writes the float model as `.tflite` with the fixed input size of the
+agent (tile or frame), and the calibration and comparison inputs as `.npy`. The Hailo compiler
+gets the `.tflite` (parse, optimize with the calibration inputs, compile). Vitis AI 3.5 quantizes
+only tf.keras 2 functional models and cannot load Keras 3 models, so openNVE describes the network
+as a graph of standard layers (`graph.json`, `weights.npz`: convolutions with the batch
+normalization folded in, transposed convolutions, pooling, concatenation, activations) and the
+Python of Vitis AI rebuilds it with its tf.keras, quantizes it and compiles it with
+`vai_c_tensorflow2`. The comparison inputs run on the quantized emulator (Hailo) or the quantized
+network (Vitis AI) and are compared with the agent's float model, as for `opennve quantize`.
+
+**For the DPU.** The final softmax or sigmoid is left out of the `.xmodel` (it would run on the
+CPU and split the model): set it in the agent's `"prediction"` (`"activation": "softmax"`). The DPU
+runs LeakyReLU only with the slope 0.1; other slopes (the openNVE U-Net uses 0.3) run on the CPU and
+split the model, and openNVE-vitis runs models with exactly one DPU subgraph. The report says so
+and counts the subgraphs (with `xir` of Vitis AI); for the DPU train the network with LeakyReLU 0.1.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--target` | – | chip (table above) |
+| `--compiler-python` | see above | Python with the compiler |
+| `--samples`, `--validation` | 500, 200 | calibration inputs, comparison inputs |
+| `--optimization-level` | the compiler's | Hailo: 0..4 (above 1 the compiler wants a GPU) |
+| `--compression-level` | the compiler's | Hailo: 0..5 (4 bit weights) |
+| `--arch` | KV260 | Kria: `arch.json` of the DPU |
+| `--keep` | – | folder for the intermediate files (float `.tflite`, graph, inputs, quantized model, Hailo `.har`) |
+| `--output` | `<model>_<target>.hef` / `.xmodel` | the compiled model |
+| `--sampling`, `--stride`, `--window-ms`, `--max-windows`, `--width`, `--height`, `--seed` | as `opennve quantize` | choice of the inputs |
+
+The compiled model runs with the plugin [hailo](accelerators.md#hailo) or
+[vitis](accelerators.md#amd-kria-dpu) on the board: `"model": "models/unet_hailo8l.hef"`. In
+Python: `opennve.compile_agent(config, recordings, frame_config, "hailo8l", compiler_python=...)`
+and `opennve.compile_report(report)`; `opennve.compiler_status()` shows the compilers.
+
 ## Looking inside a network: `opennve network`
 
 `opennve network` shows the layers of a model, how they are connected, and their weights and

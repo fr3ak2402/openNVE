@@ -4,6 +4,19 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Models for Hailo and Kria: `opennve compile`
+
+- `opennve compile agents.json --target hailo8l|hailo8|hailo10h|hailo15h|hailo15m|hailo15l|kria` /
+  `opennve.compile_agent()`: compiled models for Hailo (`.hef`) and the DPU of AMD Kria boards
+  (`.xmodel`, DPUCZDX8G B4096), calibrated with inputs of your recordings like `opennve quantize`;
+  the vendor's compiler (Hailo Dataflow Compiler 3.x / 5.x, Vitis AI 3.5) runs with its own Python
+  (`--compiler-python`, `OPENNVE_HAILO_PYTHON`, `OPENNVE_VITIS_PYTHON`), on Linux x86_64. Other
+  inputs compare the quantized model with the float one (classes, IoU of the target classes).
+- For Vitis AI, which cannot load Keras 3 models, the network is described as a graph of standard
+  layers and rebuilt with its tf.keras; the final softmax / sigmoid is left out for the DPU, and the
+  report warns about layers that would split the model (LeakyReLU slopes other than 0.1) and counts
+  the DPU subgraphs. `opennve compile --status` shows the compilers that were found.
+
 ### Evaluation against labeled recordings
 
 - `opennve evaluate found.csv labeled.h5` / `opennve.evaluate_events()`: compares the events a
