@@ -96,6 +96,7 @@ def test_suggest_thresholds():
 @pytest.fixture
 def weather(tmp_path):
     """12 blocks of 500 ms: 4 dry, 4 with rain, 4 dry."""
+    pytest.importorskip("h5py")
     rng = np.random.default_rng(1)
     block = 500_000
     parts = []
