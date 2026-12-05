@@ -166,6 +166,20 @@ opennve compile --status
 opennve compile config/agents.json --agent prototyp --target hailo8l --data "data/train/*.h5" --frames config/frames.json --compiler-python ~/hailo-dfc/bin/python
 ```
 
+## `opennve rain [<recording> ...] [--rain ...] [--dry ...]`
+
+Rain features of recordings per block (rate, coverage, verticality, fall), as the workflow step
+[rain](workflows.md#processing) measures them, and how many blocks the thresholds find rainy (with
+and without hysteresis). With recordings with (`--rain`) and without rain (`--dry`): suggested
+thresholds that separate them, and the step to copy. `--min-rate`, `--min-coverage`,
+`--min-verticality`, `--min-fall` try other thresholds, `--off min_rate` switches one off, `--csv`
+writes the features of every block.
+
+```sh
+opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000
+opennve rain data/2026-12-05.h5 --min-fall 0.5 --csv rain.csv
+```
+
 ## `opennve network <model>`
 
 Shows the layers of a model (`.keras`, `.h5`, `.tflite`, SavedModel) or weight file (`.weights.h5`),

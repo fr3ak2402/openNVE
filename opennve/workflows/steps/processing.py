@@ -1,4 +1,4 @@
-"""Processing steps: windows, frames, tiles, agent, require, label_events, log, callback."""
+"""Processing steps: windows, frames, tiles, agent, require, rain, label_events, log, callback."""
 
 from __future__ import annotations
 
@@ -496,3 +496,61 @@ class CallbackStep(Step):
     def process(self, item):
         result = self.params["function"](item)
         return item if result is True else (None if result is False else result)
+
+
+@register_step("rain")
+class RainStep(Step):
+    """Recognizes rain in the events of each block and drops rainy blocks (no further processing).
+
+    Without a trained model: rain gives many events everywhere in the image, as vertical streaks
+    that move downward (opennve.events.rain). A block is rainy if every threshold that is set is
+    reached: min_rate (events per ms and megapixel), min_coverage (share of the image with
+    structured activity), min_verticality (-1 .. 1, vertical streaks), min_fall (-1 .. 1, downward
+    motion); null switches a threshold off. on_windows rainy blocks in a row switch rain on,
+    off_windows dry blocks switch it off (hysteresis). scope: "all" (rain on one camera stops all
+    cameras) or "camera" (each camera on its own). Put the step right after the source; calibrate
+    the thresholds with opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the features
+    in item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
+    """
+
+    PARAMETERS = {
+        "min_rate": 20.0, "min_coverage": 0.4, "min_verticality": 0.1, "min_fall": 0.4,
+        "on_windows": 2, "off_windows": 3, "scope": "all",
+        "cell": 16, "cell_level": 0.25, "slice_ms": 10.0, "max_slices": 24, "scale": 2, "max_shift": 12,
+    }
+    MAX_THREADS = 1  # the rain state goes from block to block
+    ORDERED = True
+
+    def validate(self):
+        from ...events.rain import RainConfig, RainDetector
+
+        if self.params["scope"] not in ("all", "camera"):
+            raise ValueError("step rain: scope must be all or camera")
+        settings = {key: value for key, value in self.params.items() if key != "scope"}
+        self.config = RainConfig.from_dict(settings)
+        self.detector = RainDetector(self.config)
+        self.rain_blocks = 0
+        self.periods = 0
+        self.raining: dict[str, bool] = {}
+
+    def statistics_details(self):
+        return {"rain_blocks": self.rain_blocks, "rain_periods": self.periods}
+
+    def process(self, item):
+        from ...events.rain import rain_features
+
+        features = rain_features(item.block, self.config)
+        key = "" if self.params["scope"] == "all" else item.camera
+        raining = self.detector.update(key, features)
+        if raining != self.raining.get(key, False):
+            self.raining[key] = raining
+            self.periods += raining
+            where = "" if key == "" else f" ({item.camera})"
+            values = ", ".join(f"{name} {features[name]:.2f}" for name in ("rate", "coverage", "verticality", "fall"))
+            self.context.log(f"[{self.context.workflow}] rain {'started' if raining else 'stopped'}{where} at "
+                             f"{item.start_t / 1e6:.1f} s: {values}")
+        if raining:
+            self.rain_blocks += 1
+            return None
+        item.data["rain"] = {**features, "raining": False}
+        return item

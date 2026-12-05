@@ -19,7 +19,7 @@ openNVE (Open Neuromorphic Vision Engine) is a Python library for event cameras.
 | [Multiple cameras](multiple-cameras.md) | Reading several cameras at once and synchronizing them (sync cable: primary and secondary) |
 | [HDF5 files](hdf5-files.md) | Reading and writing HDF5 event files (`.h5`) with x, y, p, t and labels (l); time range and jumping in recordings |
 | [RAW files](raw-files.md) | Reading `.raw` recordings (EVT 2.0, 2.1, 3.0) like a live camera |
-| [Command line](cli.md) | `opennve list`, `template`, `frame-template`, `check`, `recording`, `system`, `benchmark`, `benchmark-workflow`, `quantize`, `compile`, `transfer`, `network`, `evaluate`, `workflow`, `plugin`, `models`, `driver`, `raw` |
+| [Command line](cli.md) | `opennve list`, `template`, `frame-template`, `check`, `recording`, `system`, `benchmark`, `benchmark-workflow`, `quantize`, `compile`, `rain`, `transfer`, `network`, `evaluate`, `workflow`, `plugin`, `models`, `driver`, `raw` |
 | [Troubleshooting](troubleshooting.md) | Camera not found, noise, high event rates |
 | [Development](development.md) | Tests, wheel builds, releases, embedded driver |
 | [Changelog](../CHANGELOG.md) | What changed in each version (1.3.0, 1.2.0, ...) |

@@ -4,6 +4,16 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Rain detection
+
+- Workflow step `rain`: recognizes rain in the events of each block without a trained model (many
+  events everywhere, vertical streaks, downward motion: `opennve.events.rain`) and drops rainy
+  blocks, so nothing after it runs while it rains; thresholds per feature, hysteresis over blocks,
+  one state for all cameras or per camera; the log says when rain starts and stops, the statistics
+  count the dropped blocks.
+- `opennve rain`: the rain features of recordings per block, and thresholds suggested from
+  recordings with and without rain (`--rain`, `--dry`).
+
 ### Models for Hailo and Kria: `opennve compile`
 
 - `opennve compile agents.json --target hailo8l|hailo8|hailo10h|hailo15h|hailo15m|hailo15l|kria` /

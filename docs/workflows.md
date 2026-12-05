@@ -157,6 +157,27 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 | `min_windows` | `1` | Minimum number of windows with at least one selected prediction |
 | `min_pixels` | `null` | Segmentation: a prediction counts only with at least this many target pixels |
 
+**`rain`** – recognizes rain in the events of each block and drops rainy blocks, so nothing after it runs while it rains (no agent, nothing written). No trained model: on an event camera rain gives many events everywhere in the image, as thin vertical streaks that move downward. The step measures this per block; a block is rainy if every threshold that is set is reached, and a few blocks in a row switch rain on and off (hysteresis), so single blocks do not flicker. Put it right after the source (it runs in one thread and gets the blocks in order).
+
+```json
+{"type": "camera"},
+{"type": "rain", "min_fall": 0.5},
+{"type": "windows", "count": 3},
+...
+```
+
+| Parameter | Default | Description |
+|---|---|---|
+| `min_rate` | `20` | Events per ms and megapixel of the sensor (leaves out almost empty blocks) |
+| `min_coverage` | `0.4` | Share of the image (cells of `cell` pixels) with structured activity: rain is everywhere, insects only in a few places |
+| `min_verticality` | `0.1` | -1 .. 1: orientation of the structures in time slices of `slice_ms` (noise left out); 1 only vertical streaks |
+| `min_fall` | `0.4` | -1 .. 1: motion between consecutive slices; > 0 downward |
+| `on_windows`, `off_windows` | `2`, `3` | Rainy blocks in a row that switch rain on, dry blocks that switch it off |
+| `scope` | `"all"` | `all`: rain seen by one camera stops all cameras; `camera`: each camera on its own |
+| `cell`, `cell_level`, `slice_ms`, `max_slices`, `scale`, `max_shift` | `16`, `0.25`, `10`, `24`, `2`, `12` | How the features are measured |
+
+`null` switches a threshold off. The defaults are starting values: the features depend on the sensor, the lens, the distance of the drops and the noise filter, so **calibrate them with your recordings**: `opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000` shows the features of both and suggests thresholds that separate them (with the step to copy); `opennve rain recording.h5` shows which blocks the thresholds find rainy (`--csv` per block). The workflow log says when rain starts and stops; the statistics count the dropped blocks (`rain_blocks`, `rain_periods`). Kept blocks carry the features in `item.data["rain"]`. In Python: `opennve.events.rain.rain_features(window)` and `RainDetector`.
+
 **`label_events`** – labels the events of the block with the predictions: an event is labeled if, in a window containing its time stamp, the agent predicted a target pixel at its position (segmentation) or selected its tile (classification). With overlapping windows, one match is enough.
 
 | Parameter | Default | Description |
