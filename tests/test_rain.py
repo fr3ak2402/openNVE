@@ -114,7 +114,7 @@ def weather(tmp_path):
 def test_rain_step_drops_rainy_blocks(weather, capsys):
     workflow = opennve.Workflow.from_steps("rainy", [
         {"type": "hdf5", "path": str(weather), "block_ms": 500},
-        {"type": "rain", "on_windows": 2, "off_windows": 3},
+        {"type": "rain", "on_windows": 2, "off_windows": 3, "period_ms": 500},
         {"type": "collect"},
     ])
     workflow.run()
@@ -126,7 +126,38 @@ def test_rain_step_drops_rainy_blocks(weather, capsys):
     assert step["dropped"] == 5 and step["rain_blocks"] == 5 and step["rain_periods"] == 1
     assert "(rain, 1 period)" in workflow.statistics_report()
     output = capsys.readouterr().out
-    assert "rain started at 2.5 s" in output and "rain stopped at 5.0 s" in output
+    assert "rain started at 3.0 s" in output and "rain stopped at 5.5 s" in output
+
+
+def test_rain_step_with_short_blocks(weather, capsys):
+    """Blocks of 40 ms: the step judges periods of a second (25 blocks), not every block."""
+    workflow = opennve.Workflow.from_steps("rainy", [
+        {"type": "hdf5", "path": str(weather), "block_ms": 40},
+        {"type": "rain", "on_windows": 1, "off_windows": 1},
+        {"type": "collect"},
+    ])
+    workflow.run()
+    step = workflow.statistics()["steps"][1]
+    # rain in 2.0 - 4.0 s: the period 2 - 3 s switches rain on, the dry period 4 - 5 s switches it off
+    assert step["rain_periods"] == 1 and 45 <= step["rain_blocks"] <= 55, step
+    kept = [item.start_t / 1e6 for item in workflow.results]
+    assert not [t for t in kept if 2.96 <= t < 4.96] and 2.92 in kept and 4.96 in kept
+    output = capsys.readouterr().out
+    assert "rain started at 3.0 s" in output and "rain stopped at 5.0 s" in output
+
+
+def test_monitor_collects_periods():
+    from opennve.events.rain import RainMonitor
+
+    rng = np.random.default_rng(2)
+    events = _events([_insects(rng, 0, 1_000_000), _rain(rng, 1_000_000, 1_000_000)])
+    monitor = RainMonitor(RainConfig(on_windows=1, off_windows=1))
+    states = []
+    for start in range(0, 2_000_000, 40_000):
+        part = events[(events["t"] >= start) & (events["t"] < start + 40_000)]
+        states.append(monitor.add("cam", _window(part, start, 40_000)))
+    assert monitor.periods == 2 and not any(states[:-1]) and states[-1]
+    assert monitor.changed[0] and monitor.changed[1] == 1_000_000
 
 
 def test_rain_step_parameters():

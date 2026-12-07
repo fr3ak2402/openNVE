@@ -17,6 +17,11 @@ RainConfig holds the thresholds; a window is rainy if every threshold that is se
 reached. RainDetector adds hysteresis over consecutive windows (on_windows rainy windows switch
 rain on, off_windows dry windows switch it off again), so single windows do not flicker.
 
+The features need about a second of events (time slices of 10 ms, streaks across the image).
+RainMonitor therefore collects shorter windows or blocks (a workflow with blocks of 40 ms, the live
+view) into periods of period_ms per camera and judges every full period; the state holds until
+the next one.
+
 The default thresholds are starting values: calibrate them with recordings with and without rain
 (opennve rain --rain rain.h5 --dry dry.h5 suggests thresholds), the values depend on the sensor,
 the lens, the distance and the noise filter.
@@ -50,8 +55,9 @@ class RainConfig:
     max_slices: int = 24  # at most this many slices per window (speed)
     scale: int = 2  # slices are downsampled by this factor
     max_shift: int = 12  # fall: largest shift between slices (downsampled pixels)
-    on_windows: int = 2  # rainy windows in a row that switch rain on
-    off_windows: int = 3  # dry windows in a row that switch rain off
+    on_windows: int = 2  # rainy periods in a row that switch rain on
+    off_windows: int = 3  # dry periods in a row that switch rain off
+    period_ms: float = 1000.0  # RainMonitor: shorter windows are collected into periods of this length
 
     def validate(self):
         for name in ("min_rate", "min_coverage", "min_verticality", "min_fall"):
@@ -62,7 +68,7 @@ class RainConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"rain: {name} must be an integer >= 1")
-        for name in ("cell_level", "slice_ms"):
+        for name in ("cell_level", "slice_ms", "period_ms"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 raise ValueError(f"rain: {name} must be a number > 0")
@@ -199,6 +205,57 @@ class RainDetector:
             if state[2] >= self.config.off_windows:
                 state[0] = False
         return state[0]
+
+
+class RainMonitor:
+    """Rain state over windows of any length: add every window (or block) of a camera, ask
+    raining(camera). Windows are collected per camera into periods of config.period_ms (a window
+    of at least that length is a period of its own) and every full period is judged with
+    rain_features and the hysteresis of RainDetector. scope: "all" (one state for all cameras) or
+    "camera"."""
+
+    def __init__(self, config: typing.Optional[RainConfig] = None, scope: str = "all"):
+        if scope not in ("all", "camera"):
+            raise ValueError("rain: scope must be all or camera")
+        self.config = config or RainConfig()
+        self.detector = RainDetector(self.config)
+        self.scope = scope
+        self._open: dict[str, list] = {}  # camera -> [start_t, width, height, [events, ...]]
+        self.features: dict[str, dict] = {}  # last judged period per camera
+        self.periods = 0
+        self.changed: typing.Optional[tuple[bool, int, dict]] = None  # (raining, start_t, features) of the last change
+
+    def _key(self, camera: str) -> str:
+        return "" if self.scope == "all" else camera
+
+    def raining(self, camera: str = "") -> bool:
+        return self.detector.raining(self._key(camera))
+
+    def add(self, camera: str, window) -> bool:
+        """Adds a window of a camera; judges the period when it is full. Returns raining(camera).
+        After a change of the state, changed holds (raining, start_t of the period, features)."""
+        from .window import EventWindow
+
+        self.changed = None
+        current = self._open.get(camera)
+        if current is not None and window.start_t < current[0]:  # a jump back: start again
+            current = None
+        if current is None:
+            current = self._open[camera] = [window.start_t, window.width, window.height, []]
+        current[3].append(window.polarity_events)
+        if window.end_t - current[0] >= self.config.period_ms * 1000:
+            parts = current[3]
+            events = np.concatenate(parts) if len(parts) > 1 else parts[0]
+            period = EventWindow(camera, current[0], window.end_t, current[1], current[2], events)
+            features = rain_features(period, self.config)
+            before = self.raining(camera)
+            now = self.detector.update(self._key(camera), features)
+            self.features[camera] = features
+            self.periods += 1
+            if now != before:
+                self.changed = (now, current[0], features)
+            del self._open[camera]
+        return self.raining(camera)
 
 
 def suggest_thresholds(rain: typing.Sequence[dict], dry: typing.Sequence[dict]) -> dict[str, dict]:

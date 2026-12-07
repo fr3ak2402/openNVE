@@ -506,51 +506,50 @@ class RainStep(Step):
     that move downward (opennve.events.rain). A block is rainy if every threshold that is set is
     reached: min_rate (events per ms and megapixel), min_coverage (share of the image with
     structured activity), min_verticality (-1 .. 1, vertical streaks), min_fall (-1 .. 1, downward
-    motion); null switches a threshold off. on_windows rainy blocks in a row switch rain on,
-    off_windows dry blocks switch it off (hysteresis). scope: "all" (rain on one camera stops all
-    cameras) or "camera" (each camera on its own). Put the step right after the source; calibrate
-    the thresholds with opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the features
-    in item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
+    motion); null switches a threshold off. The features need about a second of events, so the
+    blocks of each camera are collected into periods of period_ms (default 1000; blocks of at
+    least that length are judged on their own) and every full period is judged; the state holds
+    until the next one. on_windows rainy periods in a row switch rain on, off_windows dry periods
+    switch it off (hysteresis). scope: "all" (rain on one camera stops all cameras) or "camera"
+    (each camera on its own). Put the step right after the source; calibrate the thresholds with
+    opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the last features in
+    item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
     """
 
     PARAMETERS = {
         "min_rate": 20.0, "min_coverage": 0.4, "min_verticality": 0.1, "min_fall": 0.4,
-        "on_windows": 2, "off_windows": 3, "scope": "all",
+        "on_windows": 2, "off_windows": 3, "period_ms": 1000.0, "scope": "all",
         "cell": 16, "cell_level": 0.25, "slice_ms": 10.0, "max_slices": 24, "scale": 2, "max_shift": 12,
     }
     MAX_THREADS = 1  # the rain state goes from block to block
     ORDERED = True
 
     def validate(self):
-        from ...events.rain import RainConfig, RainDetector
+        from ...events.rain import RainConfig, RainMonitor
 
         if self.params["scope"] not in ("all", "camera"):
             raise ValueError("step rain: scope must be all or camera")
         settings = {key: value for key, value in self.params.items() if key != "scope"}
         self.config = RainConfig.from_dict(settings)
-        self.detector = RainDetector(self.config)
+        self.monitor = RainMonitor(self.config, self.params["scope"])
         self.rain_blocks = 0
         self.periods = 0
-        self.raining: dict[str, bool] = {}
 
     def statistics_details(self):
         return {"rain_blocks": self.rain_blocks, "rain_periods": self.periods}
 
     def process(self, item):
-        from ...events.rain import rain_features
-
-        features = rain_features(item.block, self.config)
-        key = "" if self.params["scope"] == "all" else item.camera
-        raining = self.detector.update(key, features)
-        if raining != self.raining.get(key, False):
-            self.raining[key] = raining
-            self.periods += raining
-            where = "" if key == "" else f" ({item.camera})"
+        raining = self.monitor.add(item.camera, item.block)
+        if self.monitor.changed is not None:
+            now, start_t, features = self.monitor.changed
+            self.periods += now
+            where = "" if self.params["scope"] == "all" else f" ({item.camera})"
             values = ", ".join(f"{name} {features[name]:.2f}" for name in ("rate", "coverage", "verticality", "fall"))
-            self.context.log(f"[{self.context.workflow}] rain {'started' if raining else 'stopped'}{where} at "
-                             f"{item.start_t / 1e6:.1f} s: {values}")
+            self.context.log(f"[{self.context.workflow}] rain {'started' if now else 'stopped'}{where} at "
+                             f"{item.end_t / 1e6:.1f} s: {values}")
         if raining:
             self.rain_blocks += 1
             return None
-        item.data["rain"] = {**features, "raining": False}
+        features = self.monitor.features.get(item.camera)
+        item.data["rain"] = {**(features or {}), "raining": False}
         return item

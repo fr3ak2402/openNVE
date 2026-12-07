@@ -8,8 +8,9 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 - Workflow step `rain`: recognizes rain in the events of each block without a trained model (many
   events everywhere, vertical streaks, downward motion: `opennve.events.rain`) and drops rainy
-  blocks, so nothing after it runs while it rains; thresholds per feature, hysteresis over blocks,
-  one state for all cameras or per camera; the log says when rain starts and stops, the statistics
+  blocks, so nothing after it runs while it rains; the blocks are collected into periods of a
+  second (`period_ms`), so short blocks (40 ms) work too; thresholds per feature, hysteresis over periods,
+  one state for all cameras or per camera (`RainMonitor`); the log says when rain starts and stops, the statistics
   count the dropped blocks.
 - `opennve rain`: the rain features of recordings per block, and thresholds suggested from
   recordings with and without rain (`--rain`, `--dry`).
