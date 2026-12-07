@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import math
 import threading
 
 import numpy as np
 
+from ...events.rain import RainConfig
 from ...events.window import EventWindow
 from ...system import MAX_AUTO_AGENT_THREADS, is_auto
 from .base import Step, _positive_number, register_step
@@ -502,11 +505,14 @@ class CallbackStep(Step):
 class RainStep(Step):
     """Recognizes rain in the events of each block and drops rainy blocks (no further processing).
 
-    Without a trained model: rain gives many events everywhere in the image, as vertical streaks
-    that move downward (opennve.events.rain). A block is rainy if every threshold that is set is
-    reached: min_rate (events per ms and megapixel), min_coverage (share of the image with
-    structured activity), min_verticality (-1 .. 1, vertical streaks), min_fall (-1 .. 1, downward
-    motion); null switches a threshold off. The features need about a second of events, so the
+    Without a trained model (opennve.events.rain): rain is many similar streaks everywhere in the
+    image, with one common direction (vertical or slanted), that move together along it. A period
+    is rainy if every threshold that is set is reached: min_rate (events per ms and megapixel),
+    min_coverage (share of the image with structured activity), min_alignment (0 .. 1, one common
+    direction), min_streaks (similar streaks per slice and megapixel), min_similarity (share of
+    the objects that are similar streaks), min_motion (-1 .. 1, motion along the streaks towards
+    their lower end), max_angle (largest angle of the streaks from vertical), min_verticality and
+    min_fall (vertical rain only, off by default); null switches a threshold off. The features need about a second of events, so the
     blocks of each camera are collected into periods of period_ms (default 1000; blocks of at
     least that length are judged on their own) and every full period is judged; the state holds
     until the next one. on_windows rainy periods in a row switch rain on, off_windows dry periods
@@ -517,9 +523,8 @@ class RainStep(Step):
     """
 
     PARAMETERS = {
-        "min_rate": 20.0, "min_coverage": 0.4, "min_verticality": 0.1, "min_fall": 0.4,
-        "on_windows": 2, "off_windows": 3, "period_ms": 1000.0, "scope": "all",
-        "cell": 16, "cell_level": 0.25, "slice_ms": 10.0, "max_slices": 24, "scale": 2, "max_shift": 12,
+        **{field.name: field.default for field in dataclasses.fields(RainConfig)},
+        "scope": "all",
     }
     MAX_THREADS = 1  # the rain state goes from block to block
     ORDERED = True

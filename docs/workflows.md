@@ -157,27 +157,44 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 | `min_windows` | `1` | Minimum number of windows with at least one selected prediction |
 | `min_pixels` | `null` | Segmentation: a prediction counts only with at least this many target pixels |
 
-**`rain`** – recognizes rain in the events of each block and drops rainy blocks, so nothing after it runs while it rains (no agent, nothing written). No trained model: on an event camera rain gives many events everywhere in the image, as thin vertical streaks that move downward. The features need about a second of events, so the step collects the blocks of each camera into **periods of `period_ms`** (1000 ms; with blocks of 40 ms that is 25 blocks) and judges every full period: it is rainy if every threshold that is set is reached, and a few periods in a row switch rain on and off (hysteresis), so the state does not flicker. The state holds until the next period: blocks after a rainy period are dropped. Blocks of at least `period_ms` are judged on their own. Put it right after the source (it runs in one thread and gets the blocks in order).
+**`rain`** – recognizes rain in the events and drops rainy blocks, so nothing after it runs while it rains (no agent, nothing written). No trained model: on an event camera a falling drop is a thin streak in a time slice of a few milliseconds, and rain is **many similar streaks** everywhere in the image, with one common direction (vertical, or slanted in the wind) and about the same length, that **move together along that direction**. Insects, a car, swaying plants or noise are a few compact objects, have no common direction, or do not move along it. The step measures this in time slices of `slice_ms` (images of the events, isolated pixels left out as noise):
+
+| Feature | Meaning | Rain |
+|---|---|---|
+| `rate` | events per ms and megapixel | many |
+| `coverage` | share of the image (cells of `cell` pixels) with structured activity | almost everywhere |
+| `alignment` | 0 .. 1: how strongly one direction dominates the gradients of the slices (structure tensor) | high |
+| `angle` | direction of the structures in degrees from vertical (> 0: lower end to the right) | near 0, slanted in the wind |
+| `streaks` | elongated objects (connected pixels, at least `streak_elongation` times as long as wide) within `streak_angle` degrees of the common direction, per slice and megapixel | many |
+| `similarity` | 0 .. 1: share of all objects that are such similar streaks | high |
+| `motion` | -1 .. 1: consecutive slices fit better moved along the common direction (> 0, falling) or against it | high |
+| `verticality`, `fall` | vertical structures, motion straight down (vertical rain only) | – |
+
+The features need about a second of events, so the step collects the blocks of each camera into **periods of `period_ms`** (1000 ms; with blocks of 40 ms that is 25 blocks) and judges every full period: it is rainy if every threshold that is set is reached, and a few periods in a row switch rain on and off (hysteresis), so the state does not flicker. The state holds until the next period: blocks after a rainy period are dropped. Blocks of at least `period_ms` are judged on their own. Put the step right after the source (it runs in one thread and gets the blocks in order).
 
 ```json
 {"type": "camera"},
-{"type": "rain", "min_fall": 0.5},
+{"type": "rain", "min_motion": 0.5},
 {"type": "windows", "count": 3},
 ...
 ```
 
 | Parameter | Default | Description |
 |---|---|---|
-| `min_rate` | `20` | Events per ms and megapixel of the sensor (leaves out almost empty blocks) |
-| `min_coverage` | `0.4` | Share of the image (cells of `cell` pixels) with structured activity: rain is everywhere, insects only in a few places |
-| `min_verticality` | `0.1` | -1 .. 1: orientation of the structures in time slices of `slice_ms` (noise left out); 1 only vertical streaks |
-| `min_fall` | `0.4` | -1 .. 1: motion between consecutive slices; > 0 downward |
+| `min_rate` | `20` | Events per ms and megapixel (leaves out almost empty periods) |
+| `min_coverage` | `0.4` | Share of the image with activity |
+| `min_alignment` | `0.3` | One common direction |
+| `min_streaks` | `20` | Similar streaks per slice and megapixel |
+| `min_similarity` | `0.3` | Share of the objects that are similar streaks |
+| `min_motion` | `0.4` | Motion along the streaks, falling |
+| `max_angle` | `45` | Largest angle of the streaks from vertical |
+| `min_verticality`, `min_fall` | `null` | Vertical structures, motion straight down (only for vertical rain) |
 | `period_ms` | `1000` | Length of the periods that are judged (blocks are collected into them) |
 | `on_windows`, `off_windows` | `2`, `3` | Rainy periods in a row that switch rain on, dry periods that switch it off |
 | `scope` | `"all"` | `all`: rain seen by one camera stops all cameras; `camera`: each camera on its own |
-| `cell`, `cell_level`, `slice_ms`, `max_slices`, `scale`, `max_shift` | `16`, `0.25`, `10`, `24`, `2`, `12` | How the features are measured |
+| `slice_ms`, `max_slices`, `scale`, `max_shift`, `cell`, `cell_level`, `streak_elongation`, `streak_angle` | `10`, `24`, `2`, `12`, `16`, `0.25`, `2.5`, `20` | How the features are measured |
 
-`null` switches a threshold off. The defaults are starting values: the features depend on the sensor, the lens, the distance of the drops and the noise filter, so **calibrate them with your recordings**: `opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000` (use the `period_ms` of the step) shows the features of both and suggests thresholds that separate them (with the step to copy); `opennve rain recording.h5` shows which blocks the thresholds find rainy (`--csv` per block). The workflow log says when rain starts and stops; the statistics count the dropped blocks (`rain_blocks`, `rain_periods`). Kept blocks carry the features in `item.data["rain"]`. In Python: `opennve.events.rain.rain_features(window)` and `RainDetector`.
+`null` switches a threshold off. The defaults are starting values from simulated rain (vertical, fast, light and slanted) against insects, swaying vegetation and grass, a cable and noise: the features depend on the sensor, the lens, the distance of the drops and the noise filter, so **calibrate them with your recordings**: `opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000` (use the `period_ms` of the step) shows the features of both and suggests thresholds that separate them (with the step to copy); `opennve rain recording.h5` shows which periods the thresholds find rainy (`--csv` per period). The workflow log says when rain starts and stops; the statistics count the dropped blocks (`rain_blocks`, `rain_periods`). Kept blocks carry the last features in `item.data["rain"]`. In Python: `opennve.events.rain.rain_features(window)`, `RainDetector`, `RainMonitor`.
 
 **`label_events`** – labels the events of the block with the predictions: an event is labeled if, in a window containing its time stamp, the agent predicted a target pixel at its position (segmentation) or selected its tile (classification). With overlapping windows, one match is enough.
 

@@ -1,44 +1,57 @@
 """Rain detection on event windows, without a trained model.
 
-Rain looks different from other scenes on an event camera: many events, spread over the whole
-image, as thin vertical streaks (a drop crosses many pixel rows in a few milliseconds) that move
-downward. rain_features measures this for a window:
+On an event camera a falling drop changes the brightness of many pixels along its way within a few
+milliseconds: in a short time slice it is a thin streak. Rain is many such streaks, everywhere in
+the image, all with about the same direction and length (vertical, or slanted in the wind), that
+move together along that direction. Insects, a car, swaying plants or noise are few compact
+objects, no common direction, or no common motion. rain_features measures this for a window, on
+time slices of slice_ms (images of the events, downsampled by scale, isolated pixels left out as
+noise):
 
-    rate          events per ms and megapixel of the sensor
-    coverage      share of the image cells (cell x cell pixels) with structured activity (pixels
-                  with active neighbours in the time slices) of at least cell_level times the mean
-                  per cell: rain is everywhere, insects or a car only in a few cells
-    verticality   -1 .. 1: orientation of the structures in short time slices (isolated pixels,
-                  that is noise, left out); 1: only vertical streaks (rain), 0: no preferred
-                  direction, -1: only horizontal lines
-    fall          -1 .. 1: motion between consecutive slices; > 0: downward (rain), < 0: upward
+    rate          events per ms and megapixel of the sensor (rain gives many events)
+    coverage      share of the image cells (cell x cell pixels) with structured activity of at
+                  least cell_level times the mean per cell: rain is everywhere, insects in a few cells
+    alignment     0 .. 1: how strongly one direction dominates the gradients of the slices
+                  (structure tensor); 1: all structures parallel, 0: no common direction
+    angle         direction of the structures in degrees from vertical (-90 .. 90; > 0: the
+                  lower end to the right); rain: near 0, slanted in the wind
+    streaks       elongated objects (connected pixels, at least streak_elongation times as long
+                  as wide) along the common direction (within streak_angle degrees), per slice
+                  and megapixel: rain gives many
+    similarity    0 .. 1: share of all objects of the slices that are such similar streaks
+    motion        -1 .. 1: motion between consecutive slices along the common direction; > 0:
+                  towards its lower end (falling), < 0: upward, 0: none or across
+    verticality   -1 .. 1: vertical (1) against horizontal (-1) structures (only vertical rain)
+    fall          -1 .. 1: motion straight down (> 0) or up (< 0)
 
 RainConfig holds the thresholds; a window is rainy if every threshold that is set (not None) is
-reached. RainDetector adds hysteresis over consecutive windows (on_windows rainy windows switch
-rain on, off_windows dry windows switch it off again), so single windows do not flicker.
+reached (min_...; max_angle: |angle| at most). RainDetector adds hysteresis over consecutive
+windows (on_windows rainy windows switch rain on, off_windows dry windows switch it off again), so
+single windows do not flicker.
 
-The features need about a second of events (time slices of 10 ms, streaks across the image).
-RainMonitor therefore collects shorter windows or blocks (a workflow with blocks of 40 ms, the live
-view) into periods of period_ms per camera and judges every full period; the state holds until
-the next one.
+The features need about a second of events. RainMonitor therefore collects shorter windows or
+blocks (a workflow with blocks of 40 ms, the live view) into periods of period_ms per camera and
+judges every full period; the state holds until the next one.
 
 The default thresholds are starting values: calibrate them with recordings with and without rain
 (opennve rain --rain rain.h5 --dry dry.h5 suggests thresholds), the values depend on the sensor,
 the lens, the distance and the noise filter.
 
     features = rain_features(window)
-    detector = RainDetector(RainConfig(min_rate=150))
+    detector = RainDetector(RainConfig(min_streaks=40))
     raining = detector.update("left", features)
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
 import typing
 
 import numpy as np
 
-FEATURES = ("rate", "coverage", "verticality", "fall")
+# features with a minimum threshold (min_<feature>); angle has max_angle
+FEATURES = ("rate", "coverage", "alignment", "streaks", "similarity", "motion", "verticality", "fall")
 
 
 @dataclasses.dataclass
@@ -47,20 +60,27 @@ class RainConfig:
 
     min_rate: typing.Optional[float] = 20.0  # events per ms and megapixel (leaves out almost empty windows)
     min_coverage: typing.Optional[float] = 0.4  # share of active cells
-    min_verticality: typing.Optional[float] = 0.1
-    min_fall: typing.Optional[float] = 0.4  # downward motion
+    min_alignment: typing.Optional[float] = 0.3  # one common direction
+    min_streaks: typing.Optional[float] = 20.0  # similar streaks per slice and megapixel
+    min_similarity: typing.Optional[float] = 0.3  # share of the objects that are similar streaks
+    min_motion: typing.Optional[float] = 0.4  # motion along the streaks, towards their lower end
+    max_angle: typing.Optional[float] = 45.0  # rain is at most this far from vertical
+    min_verticality: typing.Optional[float] = None  # vertical structures (only vertical rain)
+    min_fall: typing.Optional[float] = None  # motion straight down
     cell: int = 16  # pixels per cell side (coverage)
     cell_level: float = 0.25  # active cell: at least this share of the mean events per cell
-    slice_ms: float = 10.0  # time slices for verticality and fall
+    slice_ms: float = 10.0  # time slices
     max_slices: int = 24  # at most this many slices per window (speed)
     scale: int = 2  # slices are downsampled by this factor
-    max_shift: int = 12  # fall: largest shift between slices (downsampled pixels)
+    max_shift: int = 12  # motion: largest shift between slices (downsampled pixels)
+    streak_elongation: float = 2.5  # a streak is at least this many times as long as wide
+    streak_angle: float = 20.0  # a similar streak is within this many degrees of the common direction
     on_windows: int = 2  # rainy periods in a row that switch rain on
     off_windows: int = 3  # dry periods in a row that switch rain off
     period_ms: float = 1000.0  # RainMonitor: shorter windows are collected into periods of this length
 
     def validate(self):
-        for name in ("min_rate", "min_coverage", "min_verticality", "min_fall"):
+        for name in [f"min_{feature}" for feature in FEATURES] + ["max_angle"]:
             value = getattr(self, name)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 raise ValueError(f"rain: {name} must be a number or null")
@@ -68,7 +88,7 @@ class RainConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"rain: {name} must be an integer >= 1")
-        for name in ("cell_level", "slice_ms", "period_ms"):
+        for name in ("cell_level", "slice_ms", "period_ms", "streak_elongation", "streak_angle"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 raise ValueError(f"rain: {name} must be a number > 0")
@@ -84,11 +104,12 @@ class RainConfig:
         return config
 
     def thresholds(self) -> dict[str, typing.Optional[float]]:
-        return {name: getattr(self, f"min_{name}") for name in FEATURES}
+        """Feature -> minimum (and "angle" -> the largest |angle|)."""
+        return {**{name: getattr(self, f"min_{name}") for name in FEATURES}, "angle": self.max_angle}
 
 
-def _slices(t: np.ndarray, start_t: int, end_t: int, slice_us: float, count: int) -> list[tuple[int, int]]:
-    """Index ranges of up to count pairs of consecutive slices (with events), spread over the window."""
+def _slices(t: np.ndarray, start_t: int, end_t: int, slice_us: float, count: int) -> list[tuple[int, int, float]]:
+    """Index ranges of up to count slices in consecutive pairs (with events), spread over the window."""
     total = int((end_t - start_t) // slice_us)
     if total < 2:
         return []
@@ -114,27 +135,92 @@ def _neighbours(image: np.ndarray) -> np.ndarray:
     return total
 
 
+def _overlap(first: np.ndarray, second: np.ndarray, dx: int, dy: int) -> float:
+    """Sum of first[y, x] * second[y + dy, x + dx] (second moved by (dx, dy) against first)."""
+    h, w = first.shape
+    if abs(dx) >= w or abs(dy) >= h:
+        return 0.0
+    a = first[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+    b = second[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+    return float(np.sum(a * b))
+
+
+def _motion(images: dict, step: float, direction: tuple[float, float], max_shift: int) -> float:
+    """-1 .. 1: consecutive slices fit better moved along direction (> 0) or against it (< 0)."""
+    forward = backward = 0.0
+    starts = sorted(images)
+    shifts = []
+    for d in range(1, max_shift + 1):
+        shift = (round(d * direction[0]), round(d * direction[1]))
+        if shift != (0, 0) and shift not in shifts:
+            shifts.append(shift)
+    if not shifts:
+        return 0.0
+    for a, b in zip(starts, starts[1:]):
+        if abs(b - a - step) > 1:  # only consecutive slices
+            continue
+        forward += max(_overlap(images[a], images[b], dx, dy) for dx, dy in shifts)
+        backward += max(_overlap(images[a], images[b], -dx, -dy) for dx, dy in shifts)
+    return (forward - backward) / (forward + backward) if forward + backward > 0 else 0.0
+
+
+def _objects(image: np.ndarray, angle: float, config: RainConfig) -> tuple[int, int]:
+    """(objects, similar streaks) of a slice: connected pixels (at least 3), streaks are elongated
+    and within streak_angle of angle (radians, direction of the structures)."""
+    import cv2
+
+    count, labels = cv2.connectedComponents(image.astype(np.uint8), connectivity=8)
+    if count <= 1:
+        return 0, 0
+    ys, xs = np.nonzero(labels)
+    label = labels[ys, xs]
+    n = np.bincount(label, minlength=count).astype(float)
+    sx = np.bincount(label, xs, count)
+    sy = np.bincount(label, ys, count)
+    sxx = np.bincount(label, xs * xs, count)
+    syy = np.bincount(label, ys * ys, count)
+    sxy = np.bincount(label, xs * ys, count)
+    keep = n >= 3
+    keep[0] = False
+    if not keep.any():
+        return 0, 0
+    n, sx, sy, sxx, syy, sxy = (values[keep] for values in (n, sx, sy, sxx, syy, sxy))
+    cxx = sxx / n - (sx / n) ** 2 + 1 / 12  # + the size of a pixel
+    cyy = syy / n - (sy / n) ** 2 + 1 / 12
+    cxy = sxy / n - (sx / n) * (sy / n)
+    spread = np.sqrt(((cxx - cyy) / 2) ** 2 + cxy ** 2)
+    major, minor = (cxx + cyy) / 2 + spread, np.maximum((cxx + cyy) / 2 - spread, 1e-6)
+    orientation = 0.5 * np.arctan2(2 * cxy, cxx - cyy)  # of the long axis
+    elongated = np.sqrt(major / minor) >= config.streak_elongation
+    difference = np.abs((orientation - angle + np.pi / 2) % np.pi - np.pi / 2)
+    similar = elongated & (difference <= math.radians(config.streak_angle))
+    return int(len(n)), int(similar.sum())
+
+
 def rain_features(window, config: typing.Optional[RainConfig] = None) -> dict[str, float]:
-    """rate, coverage, verticality, fall (see the module) and events of an EventWindow."""
+    """The features of an EventWindow (see the module) and its events."""
+    import cv2
+
     config = config or RainConfig()
     events = window.polarity_events
     width, height = int(window.width), int(window.height)
+    megapixels = width * height / 1e6
     duration_ms = max(window.duration_ms, 1e-3)
     count = len(events)
-    result = {"events": count, "rate": count / duration_ms / (width * height / 1e6), "coverage": 0.0,
-              "verticality": 0.0, "fall": 0.0}
+    result = {"events": count, "rate": count / duration_ms / megapixels, "coverage": 0.0, "alignment": 0.0,
+              "angle": 0.0, "streaks": 0.0, "similarity": 0.0, "motion": 0.0, "verticality": 0.0, "fall": 0.0}
     if count == 0:
         return result
     x = events["x"].astype(np.int64)
     y = events["y"].astype(np.int64)
     t = events["t"]
+
     scale = config.scale
     w, h = max(1, width // scale), max(1, height // scale)
-    slices = _slices(t, window.start_t, window.end_t, config.slice_ms * 1000, config.max_slices)
     images = {}
     activity = np.zeros((h, w), np.float32)
-    sxx = syy = 0.0
-    for first, last, start in slices:
+    j11 = j22 = j12 = 0.0
+    for first, last, start in _slices(t, window.start_t, window.end_t, config.slice_ms * 1000, config.max_slices):
         if last - first < 4:
             continue
         sx, sy = np.minimum(x[first:last] // scale, w - 1), np.minimum(y[first:last] // scale, h - 1)
@@ -143,41 +229,59 @@ def rain_features(window, config: typing.Optional[RainConfig] = None) -> dict[st
         image *= _neighbours(image) > 0  # isolated pixels: noise
         images[start] = image
         activity += image
-        gx = np.diff(image, axis=1)
-        gy = np.diff(image, axis=0)
-        sxx += float(np.sum(gx * gx))
-        syy += float(np.sum(gy * gy))
-    if sxx + syy > 0:
-        result["verticality"] = (sxx - syy) / (sxx + syy)
+        smooth = cv2.blur(image, (3, 3))
+        gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)
+        j11 += float(np.sum(gx * gx))
+        j22 += float(np.sum(gy * gy))
+        j12 += float(np.sum(gx * gy))
+    if not images:
+        return result
+
+    energy = j11 + j22
+    if energy > 0:
+        result["alignment"] = math.sqrt((j11 - j22) ** 2 + 4 * j12 ** 2) / energy
+        result["verticality"] = (j11 - j22) / energy  # gradients across: vertical structures
+    gradient = 0.5 * math.atan2(2 * j12, j11 - j22)  # main direction of the gradients
+    structure = gradient + math.pi / 2  # the structures run across it
+    # direction of the structures as a unit vector with its lower end first (y grows downward)
+    dx, dy = math.cos(structure), math.sin(structure)
+    if dy < 0 or (dy == 0 and dx < 0):
+        dx, dy = -dx, -dy
+    result["angle"] = math.degrees(math.atan2(dx, dy))  # 0: vertical, > 0: lower end to the right
+
+    objects = similar = 0
+    for image in images.values():
+        found, streaks = _objects(image, structure, config)
+        objects += found
+        similar += streaks
+    result["streaks"] = similar / len(images) / megapixels
+    result["similarity"] = similar / objects if objects else 0.0
+
+    step = config.slice_ms * 1000
+    result["motion"] = _motion(images, step, (dx, dy), min(config.max_shift, max(h, w) - 1))
+    result["fall"] = _motion(images, step, (0.0, 1.0), min(config.max_shift, h - 1))
+
     cell = max(1, config.cell // scale)
     rows, columns = max(1, h // cell), max(1, w // cell)
     cells = activity[: rows * cell, : columns * cell].reshape(rows, cell, columns, cell).sum(axis=(1, 3))
     if cells.sum() > 0:
         result["coverage"] = float(np.mean(cells >= config.cell_level * cells.mean()))
-
-    down = up = 0.0
-    starts = sorted(images)
-    step = config.slice_ms * 1000
-    for a, b in zip(starts, starts[1:]):
-        if abs(b - a - step) > 1:  # only consecutive slices
-            continue
-        first, second = images[a], images[b]
-        shift = min(config.max_shift, h - 1)
-        if shift < 1:
-            continue
-        best_down = max(float(np.sum(first[:-d] * second[d:])) for d in range(1, shift + 1))
-        best_up = max(float(np.sum(first[d:] * second[:-d])) for d in range(1, shift + 1))
-        down += best_down
-        up += best_up
-    if down + up > 0:
-        result["fall"] = (down - up) / (down + up)
     return result
 
 
 def is_rainy(features: dict[str, float], config: RainConfig) -> bool:
     """True if every set threshold is reached (False without any threshold)."""
     thresholds = {name: value for name, value in config.thresholds().items() if value is not None}
-    return bool(thresholds) and all(features[name] >= value for name, value in thresholds.items())
+    if not thresholds:
+        return False
+    for name, value in thresholds.items():
+        if name == "angle":
+            if abs(features.get("angle", 0.0)) > value:
+                return False
+        elif features.get(name, 0.0) < value:
+            return False
+    return True
 
 
 class RainDetector:
@@ -264,6 +368,8 @@ def suggest_thresholds(rain: typing.Sequence[dict], dry: typing.Sequence[dict]) 
     separates them (share of the rainy windows above and of the dry windows below it)."""
     suggestions = {}
     for name in FEATURES:
+        if any(name not in features for features in (*rain, *dry)):
+            continue
         wet = np.array([features[name] for features in rain], float)
         dried = np.array([features[name] for features in dry], float)
         if not len(wet) or not len(dried):
@@ -311,7 +417,7 @@ def summarize(rows: typing.Sequence[dict]) -> dict[str, typing.Any]:
     """Blocks, rainy / raining blocks and the 5th, 50th and 95th percentile of every feature."""
     summary: dict[str, typing.Any] = {"blocks": len(rows), "rainy": sum(row["rainy"] for row in rows),
                                       "raining": sum(row["raining"] for row in rows)}
-    for name in FEATURES:
+    for name in FEATURES + ("angle",):
         values = np.array([row[name] for row in rows], float)
         summary[name] = [float(np.percentile(values, q)) for q in (5, 50, 95)] if len(values) else None
     return summary

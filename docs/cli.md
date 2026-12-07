@@ -168,16 +168,17 @@ opennve compile config/agents.json --agent prototyp --target hailo8l --data "dat
 
 ## `opennve rain [<recording> ...] [--rain ...] [--dry ...]`
 
-Rain features of recordings per block (rate, coverage, verticality, fall), as the workflow step
+Rain features of recordings per block (rate, coverage, alignment, angle, streaks, similarity,
+motion, verticality, fall), as the workflow step
 [rain](workflows.md#processing) measures them, and how many blocks the thresholds find rainy (with
 and without hysteresis). With recordings with (`--rain`) and without rain (`--dry`): suggested
-thresholds that separate them, and the step to copy. `--min-rate`, `--min-coverage`,
-`--min-verticality`, `--min-fall` try other thresholds, `--off min_rate` switches one off, `--csv`
-writes the features of every block.
+thresholds that separate them, and the step to copy. `--min-<feature>` (for instance
+`--min-motion 0.5`) and `--max-angle` try other thresholds, `--off min_rate` switches one off,
+`--csv` writes the features of every block.
 
 ```sh
 opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000
-opennve rain data/2026-12-05.h5 --min-fall 0.5 --csv rain.csv
+opennve rain data/2026-12-05.h5 --min-motion 0.5 --csv rain.csv
 ```
 
 ## `opennve network <model>`

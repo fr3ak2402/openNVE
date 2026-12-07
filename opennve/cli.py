@@ -334,8 +334,8 @@ def _rain(args) -> int:
     if not any(groups.values()):
         print("opennve rain needs recordings (or --rain and --dry)", file=sys.stderr)
         return 2
-    settings = {name: getattr(args, name) for name in ("min_rate", "min_coverage", "min_verticality", "min_fall")
-                if getattr(args, name) is not None}
+    names = [f"min_{feature}" for feature in FEATURES] + ["max_angle"]
+    settings = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
     settings.update({name: None for name in (args.off or [])})
     config = RainConfig.from_dict({**settings, "cell": args.cell, "slice_ms": args.slice_ms})
     progress = None if args.json else (lambda message: print(message, flush=True))
@@ -350,23 +350,24 @@ def _rain(args) -> int:
 
         with open(args.csv, "w", newline="") as file:
             writer = csv.writer(file)
-            writer.writerow(["group", "file", "start_s", "events", *FEATURES, "rainy", "raining"])
+            writer.writerow(["group", "file", "start_s", "events", *FEATURES, "angle", "rainy", "raining"])
             for name, values in rows.items():
                 for row in values:
                     writer.writerow([name, row["file"], f"{row['start_s']:.3f}", row["events"],
-                                     *(f"{row[feature]:.4f}" for feature in FEATURES), int(row["rainy"]),
+                                     *(f"{row[feature]:.4f}" for feature in FEATURES + ("angle",)), int(row["rainy"]),
                                      int(row["raining"])])
     if args.json:
         print(json.dumps(result, indent=4))
         return 0
     titles = {"recordings": "recordings", "rain": "with rain (--rain)", "dry": "without rain (--dry)"}
-    thresholds = ", ".join(f"{name} >= {value:g}" for name, value in config.thresholds().items() if value is not None)
+    thresholds = ", ".join(f"|angle| <= {value:g}" if name == "angle" else f"{name} >= {value:g}"
+                           for name, value in config.thresholds().items() if value is not None)
     print(f"\nthresholds: {thresholds or 'none'}; blocks of {args.block_ms:g} ms")
     for name, summary in result["summary"].items():
         print(f"\n{titles[name]}: {summary['blocks']} blocks, {summary['rainy']} rainy, "
               f"{summary['raining']} dropped (with hysteresis)")
         print(f"  {'feature':<12} {'5 %':>9} {'median':>9} {'95 %':>9}")
-        for feature in FEATURES:
+        for feature in FEATURES + ("angle",):
             low, median, high = summary[feature]
             print(f"  {feature:<12} {low:>9.3f} {median:>9.3f} {high:>9.3f}")
     if "suggested" in result:
@@ -859,14 +860,17 @@ def main(argv=None) -> int:
     command.add_argument("--dry", nargs="+", help="recordings without rain")
     command.add_argument("--block-ms", type=float, default=1000.0, help="block length as in the workflow (default 1000)")
     command.add_argument("--max-blocks", type=int, help="at most this many blocks per recording")
-    command.add_argument("--min-rate", type=float, help="threshold: events per ms and megapixel (default 20)")
-    command.add_argument("--min-coverage", type=float, help="threshold: share of the image with activity (default 0.4)")
-    command.add_argument("--min-verticality", type=float, help="threshold: vertical streaks, -1 .. 1 (default 0.1)")
-    command.add_argument("--min-fall", type=float, help="threshold: downward motion, -1 .. 1 (default 0.4)")
-    command.add_argument("--off", nargs="+", choices=["min_rate", "min_coverage", "min_verticality", "min_fall"],
+    from .events.rain import FEATURES as RAIN_FEATURES, RainConfig as _RainConfig
+
+    for feature in RAIN_FEATURES:
+        default = getattr(_RainConfig, f"min_{feature}")
+        command.add_argument(f"--min-{feature}", type=float,
+                             help=f"threshold for {feature} (default {'off' if default is None else f'{default:g}'})")
+    command.add_argument("--max-angle", type=float, help="largest angle of the streaks from vertical (default 45)")
+    command.add_argument("--off", nargs="+", choices=[f"min_{feature}" for feature in RAIN_FEATURES] + ["max_angle"],
                          help="thresholds not to use")
     command.add_argument("--cell", type=int, default=16, help="cell size in pixels for the coverage (default 16)")
-    command.add_argument("--slice-ms", type=float, default=10.0, help="time slices for verticality and fall (default 10)")
+    command.add_argument("--slice-ms", type=float, default=10.0, help="time slices (default 10)")
     command.add_argument("--csv", help="write the features of every block to this CSV file")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_rain)

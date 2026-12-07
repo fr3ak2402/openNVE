@@ -6,8 +6,10 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ### Rain detection
 
-- Workflow step `rain`: recognizes rain in the events of each block without a trained model (many
-  events everywhere, vertical streaks, downward motion: `opennve.events.rain`) and drops rainy
+- Workflow step `rain`: recognizes rain in the events without a trained model
+  (`opennve.events.rain`): many similar streaks everywhere with one common direction (gradients,
+  structure tensor; vertical or slanted in the wind) that move together along it (alignment,
+  angle, streaks, similarity, motion; also rate, coverage, verticality, fall) and drops rainy
   blocks, so nothing after it runs while it rains; the blocks are collected into periods of a
   second (`period_ms`), so short blocks (40 ms) work too; thresholds per feature, hysteresis over periods,
   one state for all cameras or per camera (`RainMonitor`); the log says when rain starts and stops, the statistics

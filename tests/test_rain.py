@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import opennve
-from opennve.events.rain import RainConfig, RainDetector, is_rainy, rain_features, suggest_thresholds
+from opennve.events.rain import FEATURES, RainConfig, RainDetector, is_rainy, rain_features, suggest_thresholds
 from opennve.events.window import EventWindow
 
 WIDTH, HEIGHT = 320, 240
@@ -31,6 +31,36 @@ def _rain(rng, start, duration, drops=900):
     st = t0[owner] + (steps / speed[owner] * 1000).astype(np.int64)
     keep = (sy >= 0) & (sy < HEIGHT) & (st < start + duration)
     return np.concatenate([t, st[keep]]), np.concatenate([x, x0[owner][keep]]), np.concatenate([y, sy[keep]])
+
+
+def _slanted(rng, start, duration, drops=900, tilt=0.6):
+    """Rain in the wind: streaks with dx / dy = tilt."""
+    t0, x0, y0 = _noise(rng, start, duration)
+    length = rng.integers(20, 60, drops)
+    steps = np.concatenate([np.arange(n) for n in length])
+    owner = np.repeat(np.arange(drops), length)
+    sx0, sy0 = rng.uniform(-WIDTH * 0.3, WIDTH, drops), rng.integers(-HEIGHT // 2, HEIGHT, drops)
+    st0, speed = rng.integers(start, start + duration, drops), rng.uniform(1.5, 6.0, drops)
+    sy = sy0[owner] + steps
+    sx = (sx0[owner] + steps * tilt).astype(int)
+    st = st0[owner] + (steps / speed[owner] * 1000).astype(np.int64)
+    inside = (sy >= 0) & (sy < HEIGHT) & (sx >= 0) & (sx < WIDTH) & (st < start + duration)
+    return np.concatenate([t0, st[inside]]), np.concatenate([x0, sx[inside]]), np.concatenate([y0, sy[inside]])
+
+
+def _grass(rng, start, duration, stalks=40):
+    """Vertical stalks in the lower half, swaying sideways: aligned, but no common motion along them."""
+    t, x, y = _noise(rng, start, duration)
+    base = rng.uniform(0, WIDTH, stalks)
+    times = np.arange(start, start + duration, 1000)
+    rows = np.arange(HEIGHT // 2, HEIGHT, 2)
+    tt, stalk, row = np.meshgrid(times, np.arange(stalks), rows, indexing="ij")
+    tt, stalk, row = tt.ravel(), stalk.ravel(), row.ravel()
+    keep = rng.random(len(tt)) < 0.3
+    tt, stalk, row = tt[keep], stalk[keep], row[keep]
+    sway = 4 * np.sin(tt / 8e4) * (row - HEIGHT / 2) / (HEIGHT / 2)
+    sx = np.clip(base[stalk] + sway, 0, WIDTH - 1).astype(int)
+    return np.concatenate([t, tt]), np.concatenate([x, sx]), np.concatenate([y, row])
 
 
 def _insects(rng, start, duration, count=5):
@@ -60,23 +90,42 @@ def _window(events, start, duration):
     return EventWindow("cam", start, start + duration, WIDTH, HEIGHT, events)
 
 
+def _features(maker, seed=0, duration=1_000_000):
+    rng = np.random.default_rng(seed)
+    return rain_features(_window(_events([maker(rng, 0, duration)]), 0, duration))
+
+
 def test_features_separate_rain_from_insects():
-    rng = np.random.default_rng(0)
-    rain = rain_features(_window(_events([_rain(rng, 0, 500_000)]), 0, 500_000))
-    dry = rain_features(_window(_events([_insects(rng, 0, 500_000)]), 0, 500_000))
-    assert rain["verticality"] > 0.15 and rain["fall"] > 0.5 and rain["coverage"] > 0.6
-    assert abs(dry["verticality"]) < 0.1 and abs(dry["fall"]) < 0.3
+    rain = _features(_rain)
+    dry = _features(_insects)
+    assert rain["alignment"] > 0.3 and rain["motion"] > 0.5 and rain["similarity"] > 0.4 and abs(rain["angle"]) < 10
+    assert rain["verticality"] > 0.3 and rain["fall"] > 0.5 and rain["coverage"] > 0.6
+    assert dry["alignment"] < 0.2 and abs(dry["motion"]) < 0.3 and dry["similarity"] < 0.2
     config = RainConfig()
     assert is_rainy(rain, config) and not is_rainy(dry, config)
     empty = rain_features(_window(np.zeros(0, DTYPE), 0, 500_000))
     assert empty["events"] == 0 and not is_rainy(empty, config)
-    assert not is_rainy(rain, RainConfig(min_rate=None, min_coverage=None, min_verticality=None, min_fall=None))
+    off = {f"min_{name}": None for name in FEATURES}
+    assert not is_rainy(rain, RainConfig(**off, max_angle=None))  # no threshold: never rain
+
+
+def test_slanted_rain_and_grass():
+    """Rain in the wind: aligned streaks at an angle, moving along it; grass: aligned but swaying sideways."""
+    slanted = _features(_slanted)
+    assert 20 < slanted["angle"] < 40 and slanted["alignment"] > 0.3 and slanted["motion"] > 0.5
+    assert slanted["fall"] < slanted["motion"]  # straight down fits worse than along the streaks
+    leftward = _features(lambda rng, start, duration: _slanted(rng, start, duration, tilt=-0.7), seed=1)
+    assert -45 < leftward["angle"] < -25 and is_rainy(leftward, RainConfig())
+    assert is_rainy(slanted, RainConfig()) and not is_rainy(slanted, RainConfig(max_angle=15))
+    grass = _features(_grass)
+    assert grass["alignment"] > 0.3 and abs(grass["motion"]) < 0.3 and not is_rainy(grass, RainConfig())
 
 
 def test_hysteresis():
     detector = RainDetector(RainConfig(on_windows=2, off_windows=3))
-    wet = {"rate": 500, "coverage": 0.9, "verticality": 0.5, "fall": 0.9}
-    dry = {"rate": 500, "coverage": 0.2, "verticality": 0.0, "fall": 0.0}
+    wet = {"rate": 500, "coverage": 0.9, "alignment": 0.6, "angle": 2.0, "streaks": 120, "similarity": 0.7,
+           "motion": 0.9, "verticality": 0.5, "fall": 0.9}
+    dry = {**wet, "coverage": 0.2, "alignment": 0.0, "similarity": 0.0, "motion": 0.0}
     states = [detector.update("a", features) for features in [wet, dry, wet, wet, dry, dry, wet, dry, dry, dry]]
     assert states == [False, False, False, True, True, True, True, True, True, False]
     assert not detector.raining("b")
