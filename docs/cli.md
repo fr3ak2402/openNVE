@@ -128,7 +128,12 @@ model alone. See [whole workflows](accelerators.md#whole-workflows-opennve-bench
 ```sh
 opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu --recording data/x.h5
 opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quick check: 10 blocks, no model measurement
+opennve benchmark-workflow config/workflows.json --settings cpu,gpu --profile   # where each step spends its time
 ```
+
+Every run writes `benchmark_<date>_<time>/report.txt`: the whole report as text (system, frames,
+model, the time per step of each setting and, with `--profile`, the profiles). Send this file when
+asking for help with the speed.
 
 | Option | Meaning |
 |---|---|
@@ -140,6 +145,7 @@ opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quic
 | `--quick` | Only the first 10 blocks of the source |
 | `--skip-model` | Skip the frame and model measurements |
 | `--usage` | Also measure the CPU, GPU and RAM usage of each setting (one sample per second) |
+| `--profile` | Also measure where each step spends its time: the call stacks of all workflow threads are sampled every 5 ms; per step the busy share (against waiting for items) and the functions that ran (*self*) and that were on the stack (*total*). Time in C code (the model, numpy, OpenCV) counts for the Python function that called it. Per setting in `profile.txt`, all in `report.txt` |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
