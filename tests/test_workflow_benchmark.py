@@ -78,6 +78,62 @@ def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
 
 
 @needs_tflite
+def test_profile(raw_file, tmp_path):  # noqa: F811
+    lines = []
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], model=False,
+                                        output=tmp_path / "output", say=lines.append, profile=True)
+    profile = report["workflows"][0]["profile"]
+    # every step of the workflow is a group, with its share of busy time and its functions
+    assert {"raw", "windows", "frames", "agent", "write"} <= set(profile["groups"])
+    agent = profile["groups"]["agent"]
+    assert agent["samples"] > 0 and 0 <= agent["busy"] <= 1
+    assert any("predict" in row["function"] or "process" in row["function"] for row in agent["total"])
+    folder = pathlib.Path(report["folder"])
+    assert (folder / "cpu" / "profile.txt").exists()
+    text = pathlib.Path(report["report"]).read_text()
+    for part in ("openNVE benchmark-workflow", "=== cpu:", "ms per item", "Profile:", "== agent", "self (the function"):
+        assert part in text, part
+    assert "Report as text:" in "\n".join(lines)
+
+
+def test_sampling_profiler():
+    import queue
+    import threading
+
+    from opennve.profiler import SamplingProfiler
+
+    items = queue.Queue()
+
+    def work():
+        total = 0
+        for value in range(2_000_000):
+            total += value * value
+        items.put(total)
+
+    def wait():
+        items.get()
+
+    threads = [threading.Thread(target=work, name="w:frames:0"), threading.Thread(target=wait, name="w:write:0"),
+               threading.Thread(target=wait, name="other")]
+    with SamplingProfiler(interval_ms=2) as profiler:
+        for thread in threads:
+            thread.start()
+        items_extra = threading.Thread(target=lambda: items.put(0))
+        threads[0].join()
+        items_extra.start()
+        for thread in threads[1:] + [items_extra]:
+            thread.join()
+    result = profiler.result()
+    assert set(result["groups"]) == {"frames", "write"}  # "other" is no workflow thread
+    frames, write = result["groups"]["frames"], result["groups"]["write"]
+    assert frames["busy"] > 0.8 and frames["self"][0]["function"] == "work"
+    assert write["busy"] < 0.3  # waited for the queue
+    assert all("threading.py" not in row["file"] for row in frames["total"])
+    text = profiler.report(order=["frames", "write"])
+    assert text.index("== frames") < text.index("== write") and "busy" in text
+
+
+@needs_tflite
 def test_quick_run_and_errors(raw_file, tmp_path):  # noqa: F811
     path = _workflows(tmp_path, raw_file)
     report = opennve.benchmark_workflow(path, settings=["cpu"], blocks=2, model=False, output=tmp_path / "o")

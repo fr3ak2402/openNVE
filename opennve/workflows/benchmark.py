@@ -210,8 +210,12 @@ def _rows(path: str) -> collections.Counter:
 
 
 def run_setting(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
-                say: Say = _quiet, usage: bool = False) -> dict[str, typing.Any]:
-    """Runs the workflow once with the agents on the devices of the setting."""
+                say: Say = _quiet, usage: bool = False, profile: bool = False) -> dict[str, typing.Any]:
+    """Runs the workflow once with the agents on the devices of the setting. profile: also
+    sample where the threads of each step spend their time (opennve.profiler)."""
+    import contextlib
+
+    from ..profiler import SamplingProfiler
     from .engine import Workflow
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -220,19 +224,28 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     say(workflow.thread_report())
     from ..monitor import UsageMonitor, usage_text
 
+    prefix = f"{workflow.name}:"
+    profiler = SamplingProfiler(groups=lambda name: name.split(":")[1] if name.startswith(prefix) else None) \
+        if profile else None
     start = time.perf_counter()
-    if usage:
-        # one sample per second: the monitor thread takes Python's lock briefly each time
-        with UsageMonitor(interval_s=1.0) as monitor:
+    with profiler if profiler is not None else contextlib.nullcontext():
+        if usage:
+            # one sample per second: the monitor thread takes Python's lock briefly each time
+            with UsageMonitor(interval_s=1.0) as monitor:
+                workflow.run()
+            seconds = time.perf_counter() - start
+            usage = monitor.summary()
+        else:
             workflow.run()
-        seconds = time.perf_counter() - start
-        usage = monitor.summary()
-    else:
-        workflow.run()
-        seconds = time.perf_counter() - start
-        usage = None
+            seconds = time.perf_counter() - start
+            usage = None
     statistics = workflow.statistics()
     say(workflow.statistics_report())
+    profile_text = None
+    if profiler is not None:
+        profile_text = profiler.report(order=[step["name"] for step in statistics["steps"]])
+        (folder / "profile.txt").write_text(profile_text + "\n", encoding="utf-8")
+        say(profile_text)
     inputs: dict[str, int] = {}
     files: dict[str, int] = {}
     frames_ms = None
@@ -264,6 +277,8 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
         "threads": workflow.thread_plan(),
         "usage": usage,
         "steps": statistics["steps"],
+        "profile": profiler.result() if profiler is not None else None,
+        "profile_text": profile_text,
     }
 
 
@@ -299,6 +314,7 @@ def benchmark_workflow(
     output="output",
     say: Say = _quiet,
     usage: bool = False,
+    profile: bool = False,
 ) -> dict[str, typing.Any]:
     """Runs a workflow once per device setting and compares time and results.
 
@@ -310,7 +326,11 @@ def benchmark_workflow(
     for benchmark_<date>_<time>/ with the outputs of each setting and benchmark.json. say: called
     with the lines of the text report while it runs (print for the command line). usage: also measure
     the CPU, GPU and RAM usage of each run and of the model alone (opennve.UsageMonitor; off by
-    default).
+    default). profile: also sample where the threads of each step spend their time (functions per
+    step, opennve.profiler; off by default).
+
+    The folder also gets report.txt: the whole report as text (system, frames, model, the time
+    per step of each setting, the profiles), to send when asking for help with the speed.
 
     Returns {"date", "system", "openNVE", "workflow", "recording", "precision", "settings",
     "frames", "model", "workflows" (one dict per setting), "comparison", "folder", "path"}.
@@ -372,7 +392,7 @@ def benchmark_workflow(
     results = []
     for setting in settings:
         results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
-                                   folder / FOLDERS[setting], say, usage=usage))
+                                   folder / FOLDERS[setting], say, usage=usage, profile=profile))
     report["workflows"] = results
     report["comparison"] = compare(results)
     say("")
@@ -381,8 +401,40 @@ def benchmark_workflow(
     path = folder / "benchmark.json"
     report["path"] = str(path)
     path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    text = folder / "report.txt"
+    text.write_text(full_report(report) + "\n", encoding="utf-8")
+    report["report"] = str(text)
     say(f"\nSaved: {path}")
+    say(f"Report as text: {text}")
     return report
+
+
+def _threads_text(plan) -> str:
+    """thread_plan() as one line: cores, queue size and threads per step (with the agents' devices)."""
+    if not isinstance(plan, dict):
+        return f"threads: {plan}"
+    steps = []
+    for step in plan.get("steps", []):
+        text = f"{step['name']} x{step['threads']}"
+        if step.get("devices"):
+            text += " (" + ", ".join(f"{agent}: {device}" for agent, device in step["devices"].items()) + ")"
+        steps.append(text)
+    return f"threads: {plan.get('cpus')} cores, queue {plan.get('queue_size')}; " + ", ".join(steps)
+
+
+def full_report(report: dict[str, typing.Any]) -> str:
+    """Everything as text: the comparison, the time per step of each setting and the profiles."""
+    lines = [f"openNVE benchmark-workflow, {report['date']}, openNVE {report['openNVE']}, workflow {report['workflow']}",
+             "", benchmark_workflow_report(report)]
+    for result in report["workflows"]:
+        lines += ["", f"=== {result['setting']}: {result['seconds']:.1f} s ===", _threads_text(result.get("threads"))]
+        for step in result["steps"]:
+            dropped = f", {step['dropped']} dropped" if step.get("dropped") else ""
+            lines.append(f"  {step['name']:<16} x{step['threads']}  {step['items']} items{dropped}, "
+                         f"{step['mean_ms']:.2f} ms per item, {step['seconds']:.2f} s")
+        if result.get("profile_text"):
+            lines += ["", result["profile_text"]]
+    return "\n".join(lines)
 
 
 def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = False) -> str:

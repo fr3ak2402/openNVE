@@ -4,6 +4,15 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Profiling
+
+- `opennve benchmark-workflow --profile` (`benchmark_workflow(profile=True)`): where each step
+  spends its time. A sampling profiler (`opennve.profiler.SamplingProfiler`, every 5 ms, all
+  workflow threads; cProfile can profile only one thread at a time) gives per step the busy share
+  and the functions that ran (self) and that were on the stack (total).
+- Every benchmark-workflow run writes `report.txt`: the whole report as text, with the time per
+  step of each setting and the profiles, to send when asking for help with the speed.
+
 ### Models for Hailo and Kria: `opennve compile`
 
 - `opennve compile agents.json --target hailo8l|hailo8|hailo10h|hailo15h|hailo15m|hailo15l|kria` /
