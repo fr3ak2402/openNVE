@@ -87,3 +87,27 @@ def test_compile_for_neural_engine(model, monkeypatch, tmp_path):
         compiled = _coreai.compile_for_neural_engine(data, precision)
         _coreai.check_compiled(compiled)  # one DISPATCH_OP (and CASTs to float32)
         assert compiled != data
+
+
+def test_backend_loads_core_ai_models_with_the_cpu_for_the_casts(monkeypatch):
+    """The compiled model ends in CASTs to float32, which run on the CPU: NPU alone is "not accelerated"."""
+    if not _litert.compiled_model_available():
+        pytest.skip("needs the LiteRT CompiledModel API")
+    from ai_edge_litert import compiled_model
+    from ai_edge_litert.hardware_accelerator import HardwareAccelerator
+
+    _mac(monkeypatch)
+    monkeypatch.setattr(_coreai, "compile_for_neural_engine", lambda data, precision, allow_cpu=False: data)
+    monkeypatch.setattr(_coreai, "runtime_options", lambda: "core ai options")
+    seen = {}
+
+    def from_buffer(data, options=None, **kwargs):
+        seen["accelerators"] = options.hardware_accelerators
+        seen["apple"] = options._apple_coreai_options
+        raise RuntimeError("ERROR: [compiled_model.cc:12] Failed to create the model └ something Core AI said")
+
+    monkeypatch.setattr(compiled_model.CompiledModel, "from_buffer", staticmethod(from_buffer))
+    with pytest.raises(_litert.AcceleratorUnavailable, match="LiteRT: Failed to create the model something Core AI said"):
+        _litert.CompiledModelBackend(DATA / "agent_unet.tflite", "npu", 8)
+    assert seen["accelerators"] & HardwareAccelerator.NPU and seen["accelerators"] & HardwareAccelerator.CPU
+    assert seen["apple"] == "core ai options"
