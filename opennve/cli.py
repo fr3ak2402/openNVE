@@ -224,6 +224,16 @@ def _system(args) -> int:
     return 0
 
 
+def _batch_sizes(text: str) -> list[int]:
+    try:
+        values = [int(item) for item in text.split(",") if item.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"batch sizes must be integers, comma separated: {text}")
+    if not values or any(value <= 0 for value in values):
+        raise argparse.ArgumentTypeError(f"batch sizes must be positive integers: {text}")
+    return values
+
+
 def _benchmark_workflow(args) -> int:
     from .workflows import benchmark_workflow
 
@@ -232,6 +242,7 @@ def _benchmark_workflow(args) -> int:
         report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
                                     precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
                                     model=not args.skip_model, output=args.output, usage=args.usage,
+                                    batch_sizes=args.batch_size,
                                     profile=args.profile,
                                     say=(lambda line: None) if args.json else print)
     except ValueError as error:
@@ -759,6 +770,9 @@ def main(argv=None) -> int:
     command.add_argument("--quick", action="store_true", help="only the first 10 blocks of the source")
     command.add_argument("--skip-model", action="store_true", help="skip the frame and model measurements")
     command.add_argument("--usage", action="store_true", help="also measure the CPU, GPU and RAM usage of each setting")
+    command.add_argument("--batch-size", type=_batch_sizes, metavar="N[,N...]",
+                         help="inputs per model call to try, for instance 8,32,64,128: each setting runs once per "
+                              "batch size (default: the batch size of the agents)")
     command.add_argument("--profile", action="store_true",
                          help="also measure where each step spends its time (functions per step, sampled every 5 ms); "
                               "the folder gets report.txt with everything")

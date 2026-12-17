@@ -97,6 +97,40 @@ def test_profile(raw_file, tmp_path):  # noqa: F811
     assert "Report as text:" in "\n".join(lines)
 
 
+@needs_tflite
+def test_batch_sizes(raw_file, tmp_path):  # noqa: F811
+    lines = []
+    workflows = _workflows(tmp_path, raw_file)
+    report = opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                        blocks=2, output=tmp_path / "output", say=lines.append, batch_sizes=[4, 16, 4])
+    assert report["batch_sizes"] == [4, 16]
+    assert [result["setting"] for result in report["workflows"]] == ["cpu b4", "cpu b16"]
+    assert [result["batch_size"] for result in report["workflows"]] == [4, 16]
+    assert all(result["base_setting"] == "cpu" for result in report["workflows"])
+    folder = pathlib.Path(report["folder"])
+    assert (folder / "cpu_b4").is_dir() and (folder / "cpu_b16").is_dir()
+    # the same results with every batch size
+    assert report["workflows"][1]["same_events"] in (None, 1.0)
+    text = opennve.benchmark_workflow_report(report)
+    assert "batch sizes 4, 16" in text and "cpu b16" in text
+    with pytest.raises(ValueError):
+        opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                   output=tmp_path / "output", batch_sizes=[0])
+
+
+def test_batch_size_option():
+    import argparse
+
+    from opennve.cli import _batch_sizes, main
+
+    assert _batch_sizes("8, 32") == [8, 32]
+    for text in ("8,x", "0", ""):
+        with pytest.raises(argparse.ArgumentTypeError):
+            _batch_sizes(text)
+    with pytest.raises(SystemExit):
+        main(["benchmark-workflow", "w.json", "--batch-size", "8,x"])
+
+
 def test_sampling_profiler():
     import queue
     import threading
