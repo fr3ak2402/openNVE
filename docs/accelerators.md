@@ -297,6 +297,11 @@ opennve system                        # NPU Apple Neural Engine (Core AI)
 - **GPU and Neural Engine together:** `"device": ["gpu", "npu"]` lets both take windows; the
   workflow benchmark tries it as the setting `gpu+npu`:
   `opennve benchmark-workflow workflows.json --settings gpu,npu,gpu+npu --batch-size 32,64`.
+- **Installing fails with `CERTIFICATE_VERIFY_FAILED`:** the package downloads LiteRT's Core AI
+  library while it installs, and Python from python.org has no root certificates on macOS. Run
+  `"/Applications/Python 3.14/Install Certificates.command"` once, or install with certifi's
+  certificates: `pip install certifi` and then
+  `SSL_CERT_FILE="$(python -m certifi)" pip install --no-cache-dir "opennve[npu-apple]"`.
 - Needs macOS 27 or newer; on macOS 26 and older `opennve system` says so and agents with
   `"device": "npu"` fall back.
 
