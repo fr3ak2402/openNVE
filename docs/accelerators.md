@@ -1,13 +1,13 @@
 # GPU and NPU
 
 Agents with TensorFlow Lite models (`.tflite`) can run on the GPU or an NPU instead of the CPU.
-openNVE uses the CompiledModel API of [LiteRT](https://ai.google.dev/edge/litert) 2.4 (installed
+openNVE uses the CompiledModel API of [LiteRT](https://ai.google.dev/edge/litert) 2.5 (installed
 with openNVE):
 
 | Device | Windows | Linux | macOS |
 |---|---|---|---|
 | `gpu` | WebGPU (Direct3D 12): NVIDIA, AMD, Intel | WebGPU (Vulkan): NVIDIA, AMD, Intel, Raspberry Pi 5 (V3D), Mali | Metal (Apple silicon) |
-| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | – (the Apple Neural Engine is not supported by LiteRT) |
+| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | – (LiteRT 2.5 reaches the Apple Neural Engine through Core AI on macOS 27, with models compiled for it ahead of time; not supported by openNVE yet) |
 | `delegate` | TensorFlow Lite delegate libraries, for instance the Coral Edge TPU (`libedgetpu`) | | |
 
 Hailo accelerators (Hailo-8, Hailo-8L, Hailo-10H, Hailo-15; Raspberry Pi AI Kit, AI HAT+,
@@ -164,11 +164,12 @@ cpu+gpu: at the same time, 31 % on cpu, 69 % on gpu
 cpu+gpu: together: LiteRT holds Python's interpreter lock while the GPU / NPU computes, so the other devices wait meanwhile (as in a workflow with a device list)
 ```
 
-The combination is only faster if it beats the best single device. LiteRT's CompiledModel (2.4)
-keeps Python's interpreter lock while the GPU or NPU computes, so a CPU worker waits in the
-meantime (in the example the "GPU" also used the same two CPU cores). TensorFlow and PyTorch
-models release the lock. With one worker per device, as here, `.tflite` models rarely gain; a
-whole workflow can (see below).
+The combination is only faster if it beats the best single device. LiteRT's CompiledModel 2.4
+kept Python's interpreter lock while the GPU or NPU computed, so a CPU worker waited in the
+meantime (the example above ran with 2.4; in it the "GPU" also used the same two CPU cores).
+LiteRT 2.5, which openNVE requires, releases the lock: the other threads of a workflow (frames,
+decoding the results, CPU workers) keep working while the GPU computes. TensorFlow and PyTorch
+models release the lock too.
 
 The CPU column is one agent with all its threads; in a workflow, `"threads": "auto"` runs one
 agent per core in parallel, so compare the GPU with *ms/input of the CPU ÷ cores* as well.

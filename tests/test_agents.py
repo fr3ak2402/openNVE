@@ -504,3 +504,16 @@ def test_cpu_backend_uses_static_shapes():
     assert agent.backend.static and agent.backend.batch_size == 8
     assert opennve.Agent({"model": str(DATA / "agent_unet.tflite"), "batch_size": 16}).load().backend.batch_size == 16
     assert not opennve.Agent({"model": str(DATA / "agent_frame.tflite")}).load().backend.static
+
+
+def test_releases_interpreter_lock(monkeypatch):
+    import importlib.metadata
+
+    from opennve.agents import _litert
+
+    for version, expected in (("2.4.1", False), ("2.5.0", True), ("2.10.0", True), ("3.0", True)):
+        monkeypatch.setattr(importlib.metadata, "version", lambda name, version=version: version)
+        assert _litert.releases_interpreter_lock() is expected
+    monkeypatch.setattr(importlib.metadata, "version",
+                        lambda name: (_ for _ in ()).throw(importlib.metadata.PackageNotFoundError(name)))
+    assert _litert.litert_version() is None and not _litert.releases_interpreter_lock()
