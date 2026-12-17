@@ -2,7 +2,13 @@
 
 All notable changes to openNVE. Versions follow [semantic versioning](https://semver.org/).
 
-## [1.3.0] - unreleased
+## [2.0.0] - unreleased
+
+A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU / NPU agents get
+more threads and larger batches by default, so workflows run differently than with 1.x without a
+change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
+for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
+steps.
 
 ### Apple Neural Engine
 
