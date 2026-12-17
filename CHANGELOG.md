@@ -12,6 +12,8 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   and the functions that ran (self) and that were on the stack (total).
 - Every benchmark-workflow run writes `report.txt`: the whole report as text, with the time per
   step of each setting and the profiles, to send when asking for help with the speed.
+- `opennve benchmark-workflow --batch-size 8,32,64,128` (`benchmark_workflow(batch_sizes=[...])`):
+  each setting runs once per batch size of the agents (`gpu b32`, ...), to find the best one.
 
 ### Models for Hailo and Kria: `opennve compile`
 

@@ -129,6 +129,7 @@ model alone. See [whole workflows](accelerators.md#whole-workflows-opennve-bench
 opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu --recording data/x.h5
 opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quick check: 10 blocks, no model measurement
 opennve benchmark-workflow config/workflows.json --settings cpu,gpu --profile   # where each step spends its time
+opennve benchmark-workflow config/workflows.json --settings gpu --batch-size 8,32,64,128   # the best batch size
 ```
 
 Every run writes `benchmark_<date>_<time>/report.txt`: the whole report as text (system, frames,
@@ -146,6 +147,7 @@ asking for help with the speed.
 | `--skip-model` | Skip the frame and model measurements |
 | `--usage` | Also measure the CPU, GPU and RAM usage of each setting (one sample per second) |
 | `--profile` | Also measure where each step spends its time: the call stacks of all workflow threads are sampled every 5 ms; per step the busy share (against waiting for items) and the functions that ran (*self*) and that were on the stack (*total*). Time in C code (the model, numpy, OpenCV) counts for the Python function that called it. Per setting in `profile.txt`, all in `report.txt` |
+| `--batch-size` | Inputs per model call to try, comma separated, for instance `8,32,64,128`: each setting runs once per batch size (`gpu b32`, ...; `batch_size` of the agents, default: as configured). On a GPU, larger batches mean fewer calls per frame; the best value depends on the model and the GPU |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
