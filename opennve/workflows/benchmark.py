@@ -277,7 +277,7 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
         "threads": workflow.thread_plan(),
         "usage": usage,
         "steps": statistics["steps"],
-        "profile": profiler.result() if profiler is not None else None,
+        "profile": profiler.result(groups=[step["name"] for step in statistics["steps"]]) if profiler is not None else None,
         "profile_text": profile_text,
     }
 

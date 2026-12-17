@@ -83,8 +83,9 @@ def test_profile(raw_file, tmp_path):  # noqa: F811
     report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], model=False,
                                         output=tmp_path / "output", say=lines.append, profile=True)
     profile = report["workflows"][0]["profile"]
-    # every step of the workflow is a group, with its share of busy time and its functions
+    # every step of the workflow is a group (also one too short to be sampled), with its busy share
     assert {"raw", "windows", "frames", "agent", "write"} <= set(profile["groups"])
+    assert list(profile["groups"])[:2] == ["raw", "windows"]
     agent = profile["groups"]["agent"]
     assert agent["samples"] > 0 and 0 <= agent["busy"] <= 1
     assert any("predict" in row["function"] or "process" in row["function"] for row in agent["total"])

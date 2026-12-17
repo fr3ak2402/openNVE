@@ -128,11 +128,14 @@ class SamplingProfiler:
                 continue
             self.total_counts[group][key] += 1
 
-    def result(self, top: int = 15) -> dict[str, typing.Any]:
+    def result(self, top: int = 15, groups: typing.Sequence[str] = ()) -> dict[str, typing.Any]:
         """Per group: samples, busy share, threads and the top functions (self and total), each
-        with its share of the busy samples."""
+        with its share of the busy samples. groups: always in the result, also without samples
+        (a step so short that no sample caught it)."""
+        names = list(groups) + [group for group in self.samples if group not in groups]
         groups = {}
-        for group, samples in self.samples.items():
+        for group in names:
+            samples = self.samples.get(group, 0)
             busy = samples - self.waiting[group]
 
             def rows(counter):
@@ -151,7 +154,7 @@ class SamplingProfiler:
 
     def report(self, top: int = 15, order: typing.Optional[typing.Sequence[str]] = None) -> str:
         """The result as text: per group (in order) the busy share and the top functions."""
-        result = self.result(top)
+        result = self.result(top, order or ())
         lines = [f"Profile: {result['seconds']:.1f} s, a sample every {result['interval_ms']:g} ms "
                  f"({result['ticks']} samples per thread)"]
         names = list(order or []) + [group for group in result["groups"] if group not in (order or [])]
@@ -160,6 +163,9 @@ class SamplingProfiler:
             if data is None:
                 continue
             lines.append("")
+            if not data["samples"]:
+                lines.append(f"== {group}: too short to be sampled")
+                continue
             lines.append(f"== {group} ({data['threads']} thread{'s' if data['threads'] != 1 else ''}): "
                          f"busy {data['busy'] * 100:.0f} % of the time, waiting {100 - data['busy'] * 100:.0f} %")
             if not data["self"]:
