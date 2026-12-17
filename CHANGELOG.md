@@ -30,6 +30,8 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - Agent step `"accelerator_threads": n`: threads per GPU / NPU (default 2), also for several
   devices. `opennve benchmark-workflow --accelerator-threads 2,3,4` tries several values
   (`gpu t3`, ...).
+- With `--batch-size`, "Model alone" measures the model with every batch size of the runs (a
+  multiple of the batch size as inputs, without padding): the ceiling of each run.
 
 ### Faster segmentation agents
 
@@ -42,7 +44,7 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   implementation).
 - Less padding: models compiled for a batch size of 16 or more (GPU, NPU, CPU with a static
   batch) are also compiled for a quarter of it, which runs the rest of a frame. With batch size
-  128 and 261 tiles, 263 instead of 384 inputs are computed.
+  128 and 261 tiles, 288 (2 x 128 + 1 x 32) instead of 384 inputs are computed.
 - Fewer copies: the tiles of a frame are one array already, used as the batch without stacking
   them again; the outputs of the chunks are written into one array instead of concatenated, and
   backends that split a batch themselves get it whole.

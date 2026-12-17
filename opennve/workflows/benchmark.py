@@ -432,10 +432,15 @@ def benchmark_workflow(
         say(f"\nFrames ({report['frames']['width']} x {report['frames']['height']}, {frame_config.name}): "
             f"{report['frames']['ms_per_window']:.2f} ms per window, {report['frames']['ms_per_tile']:.3f} ms per tile")
         devices = list(dict.fromkeys(device for setting in settings for device in _devices(setting)))
-        say("\nModel alone (one model per device):")
-        report["model"] = benchmark_agent(agent.copy(gpu_precision=precision), devices=devices,
-                                          frames=[window.frame(frame_config) for window in windows], count=512,
-                                          usage_s=2.0 if usage else 0)
+        say("\nModel alone (one model per device" + (", per batch size" if batch_sizes else "") + "):")
+        frames = [window.frame(frame_config) for window in windows]
+        report["model"] = []
+        for batch_size in batch_sizes or [None]:  # the batch sizes of the runs: the ceiling for each
+            changes = {"gpu_precision": precision, **({} if batch_size is None else {"batch_size": batch_size})}
+            # a multiple of the batch size, so that no input is padding
+            count = 512 if batch_size is None else max(1, -(-512 // batch_size)) * batch_size
+            report["model"] += benchmark_agent(agent.copy(**changes), devices=devices, frames=frames, count=count,
+                                               usage_s=2.0 if usage else 0)
         say(benchmark_report(report["model"]))
 
     results = []
@@ -511,7 +516,7 @@ def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = 
             lines.append(f"\nFrames ({frames['width']} x {frames['height']}, {frames['frame']}): "
                          f"{frames['ms_per_window']:.2f} ms per window, {frames['ms_per_tile']:.3f} ms per tile")
         if report.get("model"):
-            lines.append("\nModel alone (one model per device):")
+            lines.append("\nModel alone (one model per device" + (", per batch size" if report.get("batch_sizes") else "") + "):")
             lines.append(benchmark_report(report["model"]))
         lines.append("")
     comparison = report["comparison"]
