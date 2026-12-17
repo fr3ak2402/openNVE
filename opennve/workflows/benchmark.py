@@ -87,17 +87,21 @@ def system_text(info: dict) -> str:
     return "\n".join(lines)
 
 
-def setting_label(setting: str, batch_size: typing.Optional[int] = None) -> str:
-    """Name of a run: the setting, with the batch size if one was given ("gpu b32")."""
-    return setting if batch_size is None else f"{setting} b{batch_size}"
+def setting_label(setting: str, batch_size: typing.Optional[int] = None,
+                  accelerator_threads: typing.Optional[int] = None) -> str:
+    """Name of a run: the setting, with the batch size and the threads per accelerator if given
+    ("gpu b32", "gpu b32 t3")."""
+    return (setting + ("" if batch_size is None else f" b{batch_size}")
+            + ("" if accelerator_threads is None else f" t{accelerator_threads}"))
 
 
-def check_batch_sizes(batch_sizes) -> list[int]:
-    """The batch sizes as a list of positive integers without repeats (ValueError otherwise)."""
+def check_batch_sizes(batch_sizes, what: str = "batch sizes") -> list[int]:
+    """The batch sizes (or other counts) as a list of positive integers without repeats
+    (ValueError otherwise)."""
     values = []
     for value in batch_sizes or []:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"batch sizes must be positive integers, not {value!r}")
+            raise ValueError(f"{what} must be positive integers, not {value!r}")
         if value not in values:
             values.append(value)
     return values
@@ -195,13 +199,17 @@ def measure_frames(frame_config, windows) -> dict[str, typing.Any]:
 
 
 def _workflow_config(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
-                     batch_size: typing.Optional[int] = None):
+                     batch_size: typing.Optional[int] = None, accelerator_threads: typing.Optional[int] = None):
     devices = SETTINGS[setting]
     changes = {"device": devices, "gpu_precision": precision}
     if batch_size is not None:
         changes["batch_size"] = batch_size
     names = set()
     steps = copy.deepcopy(config.steps)
+    if accelerator_threads is not None:
+        for step in steps:
+            if step.get("type") == "agent":
+                step["accelerator_threads"] = accelerator_threads
     for step in steps:  # inline agents
         if step.get("type") in ("agent", "require", "label_events", "log"):
             values = step.get("agent") if isinstance(step.get("agent"), list) else [step.get("agent")]
@@ -231,19 +239,22 @@ def _rows(path: str) -> collections.Counter:
 
 def run_setting(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
                 say: Say = _quiet, usage: bool = False, profile: bool = False,
-                batch_size: typing.Optional[int] = None) -> dict[str, typing.Any]:
+                batch_size: typing.Optional[int] = None,
+                accelerator_threads: typing.Optional[int] = None) -> dict[str, typing.Any]:
     """Runs the workflow once with the agents on the devices of the setting. profile: also
     sample where the threads of each step spend their time (opennve.profiler). batch_size:
     inputs per model call of the agents (None: as configured); the result is then named
-    "<setting> b<batch_size>"."""
+    "<setting> b<batch_size>". accelerator_threads: agent threads per GPU / NPU (None: 2);
+    the name then ends with " t<threads>"."""
     import contextlib
 
     from ..profiler import SamplingProfiler
     from .engine import Workflow
 
     folder.mkdir(parents=True, exist_ok=True)
-    workflow = Workflow(_workflow_config(config, agents, setting, recording, precision, cpus, blocks, folder, batch_size))
-    label = setting_label(setting, batch_size)
+    workflow = Workflow(_workflow_config(config, agents, setting, recording, precision, cpus, blocks, folder, batch_size,
+                                         accelerator_threads))
+    label = setting_label(setting, batch_size, accelerator_threads)
     say(f"\n=== {label} ===")
     say(workflow.thread_report())
     from ..monitor import UsageMonitor, usage_text
@@ -291,6 +302,7 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
         "setting": label,
         "base_setting": setting,
         "batch_size": batch_size,
+        "accelerator_threads": accelerator_threads,
         "devices": SETTINGS[setting],
         "seconds": seconds,
         "tiles": tiles,
@@ -342,6 +354,7 @@ def benchmark_workflow(
     usage: bool = False,
     profile: bool = False,
     batch_sizes: typing.Optional[typing.Sequence[int]] = None,
+    accelerator_threads: typing.Optional[typing.Sequence[int]] = None,
 ) -> dict[str, typing.Any]:
     """Runs a workflow once per device setting and compares time and results.
 
@@ -356,7 +369,9 @@ def benchmark_workflow(
     default). profile: also sample where the threads of each step spend their time (functions per
     step, opennve.profiler; off by default). batch_sizes: inputs per model call to try, for
     instance [8, 32, 64, 128]: each setting runs once per batch size, named "<setting> b<size>"
-    (None: the batch size of the agent configurations).
+    (None: the batch size of the agent configurations). accelerator_threads: agent threads per
+    GPU / NPU to try, for instance [2, 3, 4]: each setting with an accelerator runs once per
+    value, named "<setting> t<threads>" (the cpu setting once).
 
     The folder also gets report.txt: the whole report as text (system, frames, model, the time
     per step of each setting, the profiles), to send when asking for help with the speed.
@@ -377,6 +392,7 @@ def benchmark_workflow(
     if precision not in ("fp16", "fp32"):
         raise ValueError("precision must be fp16 or fp32")
     batch_sizes = check_batch_sizes(batch_sizes)
+    accelerator_threads = check_batch_sizes(accelerator_threads, "accelerator threads")
     info = system_info()
     settings = list(dict.fromkeys(settings or available_settings(info)))
     if "cpu" in settings:  # the reference first
@@ -393,11 +409,13 @@ def benchmark_workflow(
     if source:
         say(f"  recording   {source}")
     say(f"\nSettings: {', '.join(settings)}" + (f" (GPU {precision})" if any(s != "cpu" for s in settings) else "")
-        + (f", batch sizes {', '.join(map(str, batch_sizes))}" if batch_sizes else ""))
+        + (f", batch sizes {', '.join(map(str, batch_sizes))}" if batch_sizes else "")
+        + (f", accelerator threads {', '.join(map(str, accelerator_threads))}" if accelerator_threads else ""))
     report: dict[str, typing.Any] = {
         "date": stamp.isoformat(timespec="seconds"), "system": info, "openNVE": version_string(),
         "workflow": config.name, "recording": source, "precision": precision, "settings": settings,
-        "batch_sizes": batch_sizes or None, "folder": str(folder),
+        "batch_sizes": batch_sizes or None, "accelerator_threads": accelerator_threads or None,
+        "folder": str(folder),
     }
     if model:
         agent, frame_name = _model_agent(config, agents)
@@ -422,10 +440,14 @@ def benchmark_workflow(
 
     results = []
     for setting in settings:
+        threads_values = (accelerator_threads or [None]) if setting != "cpu" else [None]
         for batch_size in batch_sizes or [None]:
-            name = FOLDERS[setting] + ("" if batch_size is None else f"_b{batch_size}")
-            results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
-                                       folder / name, say, usage=usage, profile=profile, batch_size=batch_size))
+            for threads in threads_values:
+                name = (FOLDERS[setting] + ("" if batch_size is None else f"_b{batch_size}")
+                        + ("" if threads is None else f"_t{threads}"))
+                results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
+                                           folder / name, say, usage=usage, profile=profile, batch_size=batch_size,
+                                           accelerator_threads=threads))
     report["workflows"] = results
     report["comparison"] = compare(results)
     say("")
@@ -481,7 +503,9 @@ def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = 
         if report.get("recording"):
             lines.append(f"  recording   {report['recording']}")
         lines.append(f"\nSettings: {', '.join(report['settings'])}"
-                     + (f", batch sizes {', '.join(map(str, report['batch_sizes']))}" if report.get("batch_sizes") else ""))
+                     + (f", batch sizes {', '.join(map(str, report['batch_sizes']))}" if report.get("batch_sizes") else "")
+                     + (f", accelerator threads {', '.join(map(str, report['accelerator_threads']))}"
+                        if report.get("accelerator_threads") else ""))
         if report.get("frames"):
             frames = report["frames"]
             lines.append(f"\nFrames ({frames['width']} x {frames['height']}, {frames['frame']}): "

@@ -453,6 +453,18 @@ def test_gpu_agents_get_two_threads(raw_file):
     assert "device tiles gpu" in workflow.thread_report()
     run = opennve.Workflow.from_steps("gpu", steps, frames=[tiles], agents=[agent], cpus=2).run()
     assert len(run.results) == 4  # runs on the GPU or falls back to the CPU
+    # more threads per accelerator
+    step = {**steps[3], "accelerator_threads": 3}
+    workflow = opennve.Workflow.from_steps("gpu", [*steps[:3], step, steps[4]], frames=[tiles], agents=[agent], cpus=8)
+    assert {step["name"]: step for step in workflow.thread_plan()["steps"]}["agent"]["threads"] == 3
+    mixed = {**agent, "device": ["gpu", "cpu"]}
+    workflow = opennve.Workflow.from_steps("gpu", [*steps[:3], step, steps[4]], frames=[tiles], agents=[mixed], cpus=8)
+    plan = {step["name"]: step for step in workflow.thread_plan()["steps"]}["agent"]
+    assert plan["device_threads"]["tiles"] == ["gpu"] * 3 + ["cpu"] * 7
+    for wrong in (0, "3", True):
+        with pytest.raises(ValueError, match="accelerator_threads"):
+            opennve.Workflow.from_steps("gpu", [*steps[:3], {**steps[3], "accelerator_threads": wrong}, steps[4]],
+                                        frames=[tiles], agents=[agent], cpus=8)
 
 
 def test_os_info(monkeypatch):

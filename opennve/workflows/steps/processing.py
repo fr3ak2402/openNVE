@@ -181,16 +181,24 @@ class AgentStep(Step):
     interpreter thread each (several interpreters in parallel are faster than one with several
     threads). With a fixed number of step threads, agents with "threads": "auto" share the cores:
     interpreter threads = cores / step threads. TensorFlow models run in one thread (TensorFlow
-    uses all cores itself). GPU / NPU agents (and accelerator plugins like Hailo) get 2 threads.
+    uses all cores itself). GPU / NPU agents (and accelerator plugins like Hailo) get
+    accelerator_threads threads (default 2): while one thread waits for the accelerator, the
+    others prepare and decode their windows on the CPU.
 
-    Several devices ("device": ["gpu", "cpu"]): 2 threads per accelerator, the other cores run
+    Several devices ("device": ["gpu", "cpu"]): accelerator_threads per accelerator, the other cores run
     the model on the CPU (one thread each); every thread takes the next window when it is free,
     so fast devices get more work. The statistics show how many inputs each device ran.
     """
 
-    PARAMETERS = {"agent": None, "frame": None}
+    PARAMETERS = {"agent": None, "frame": None, "accelerator_threads": None}
     DEFAULT_THREADS = "auto"
     HEAVY = True
+    ACCELERATOR_THREADS = 2  # threads per GPU / NPU without "accelerator_threads"
+
+    @property
+    def _per_accelerator(self) -> int:
+        value = self.params.get("accelerator_threads")
+        return self.ACCELERATOR_THREADS if value is None else int(value)
 
     def _tflite(self):
         """Agents whose threads the step plans: backends registered with threads="planned"
@@ -207,11 +215,11 @@ class AgentStep(Step):
         return [config for config in self._tflite() if len(self._devices(config)) > 1 and config.delegate is None]
 
     @staticmethod
-    def _mixed_threads(devices: list, cpus: int) -> tuple[int, int]:
-        """(accelerator threads, CPU threads) for a device list: 2 per accelerator, one core per
-        accelerator to feed it, the other cores for CPU threads."""
+    def _mixed_threads(devices: list, cpus: int, per_accelerator: int = ACCELERATOR_THREADS) -> tuple[int, int]:
+        """(accelerator threads, CPU threads) for a device list: per_accelerator threads per
+        accelerator, one core per accelerator to feed it, the other cores for CPU threads."""
         accelerators = [device for device in devices if device != "cpu"]
-        accelerator_threads = 2 * len(accelerators)
+        accelerator_threads = per_accelerator * len(accelerators)
         cpu_threads = 0
         if "cpu" in devices:
             cpu_threads = max(1, min(cpus - len(accelerators), MAX_AUTO_AGENT_THREADS))
@@ -240,11 +248,11 @@ class AgentStep(Step):
             return 1
         mixed = self._mixed()
         if mixed:
-            return max(sum(self._mixed_threads(self._devices(config), cpus)) for config in mixed)
+            return max(sum(self._mixed_threads(self._devices(config), cpus, self._per_accelerator)) for config in mixed)
         if all(self._accelerated(config) for config in tflite):
-            # GPU / NPU: one model per thread on the same accelerator; two threads overlap the
-            # preparation and decoding (CPU) with the inference
-            return max(1, min(cpus, 2))
+            # GPU / NPU: one model per thread on the same accelerator; several threads overlap
+            # the preparation and decoding (CPU) with the inference
+            return max(1, min(cpus, self._per_accelerator))
         fixed = [config.threads for config in tflite if not is_auto(config.threads)]
         if fixed:
             return max(1, cpus // max(fixed))
@@ -266,7 +274,7 @@ class AgentStep(Step):
             for config in mixed:
                 devices = self._devices(config)
                 accelerators = [device for device in devices if device != "cpu"]
-                accelerator_threads, _ = self._mixed_threads(devices, cpus)
+                accelerator_threads, _ = self._mixed_threads(devices, cpus, self._per_accelerator)
                 if "cpu" in devices:  # at least one CPU thread
                     accelerator_threads = min(accelerator_threads, max(0, threads - 1))
                 else:
@@ -299,6 +307,9 @@ class AgentStep(Step):
         agents = self.params["agent"]
         if agents is None:
             raise ValueError("step agent: agent is required")
+        threads = self.params.get("accelerator_threads")
+        if threads is not None and (isinstance(threads, bool) or not isinstance(threads, int) or threads < 1):
+            raise ValueError("step agent: accelerator_threads must be an integer >= 1")
         self.configs = [self.context.agent_config(value) for value in (agents if isinstance(agents, list) else [agents])]
 
     _reported: set = set()
