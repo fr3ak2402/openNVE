@@ -318,6 +318,14 @@ def _explain(device: str, model: str, error: str) -> str:
     return f"{name}: not available or cannot run {model}" + (f" ({text})" if text else "")
 
 
+def _short_error(error: str, limit: int = 300) -> str:
+    """A LiteRT error on one line without its source locations."""
+    import re
+
+    text = " ".join(re.sub(r"ERROR: \[[^\]]*\]|└", " ", error).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 class AcceleratorUnavailable(RuntimeError):
     """The requested accelerator cannot run the model on this machine."""
 
@@ -371,11 +379,14 @@ class CompiledModelBackend(Backend):
                     raise AcceleratorUnavailable(f"NPU: {os.path.basename(os.fspath(path))}: {error}") from error
                 self.coreai = True
         accelerator = {"cpu": HardwareAccelerator.CPU, "gpu": HardwareAccelerator.GPU, "npu": HardwareAccelerator.NPU}[device]
-        if cpu_fallback and device != "cpu":
+        if (cpu_fallback or self.coreai) and device != "cpu":
+            # Core AI: the CASTs of the float16 outputs to float32 run on the CPU (the Neural
+            # Engine cannot write float32); check_compiled made sure nothing else does
             accelerator |= HardwareAccelerator.CPU
         options = Options(
             hardware_accelerators=accelerator,
-            cpu_options=CpuOptions(num_threads=max(1, int(threads))) if device == "cpu" or cpu_fallback else None,
+            cpu_options=(CpuOptions(num_threads=1 if self.coreai and not cpu_fallback else max(1, int(threads)))
+                         if device == "cpu" or cpu_fallback or self.coreai else None),
             gpu_options=GpuOptions(enforce_f32=gpu_precision == "fp32") if device == "gpu" else None,
             **({"apple_coreai_options": _coreai.runtime_options()} if self.coreai else {}),
         )
@@ -389,11 +400,15 @@ class CompiledModelBackend(Backend):
                 self.model = CompiledModel.from_buffer(data, options=options)
             except RuntimeError as error:
                 reason = _explain(device, os.path.basename(os.fspath(path)), str(error))
+                if self.coreai:  # new path: keep what LiteRT said
+                    reason += f" [Core AI; LiteRT: {_short_error(str(error))}]"
         if reason is not None:
             raise AcceleratorUnavailable(reason)
         # with the CPU in the set, is_fully_accelerated() counts the CPU too: the share of the
         # accelerator is only known for cpu_fallback=False (everything on the accelerator)
         self.fully_accelerated = bool(self.model.is_fully_accelerated()) and not (cpu_fallback and device != "cpu")
+        if self.coreai and not cpu_fallback:
+            self.fully_accelerated = True  # all but the output CASTs in Core AI (check_compiled)
         self.device = f"{device}+cpu" if cpu_fallback and device != "cpu" else device
         self.threads = max(1, int(threads))
         signatures = self.model.get_signature_list()
