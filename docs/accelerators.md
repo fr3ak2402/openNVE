@@ -41,7 +41,7 @@ In `agents.json`:
 |---|---|---|
 | `device` | `null` (CPU) | `cpu`, `gpu`, `npu` or `auto` (the NPU, else the GPU, else the CPU — only devices the operating system reports are tried), or a list such as `["gpu", "cpu"]` (several devices at the same time, see below) |
 | `fallback` | `true` | If the device is not available or cannot run the model: `true` runs it on the CPU (with a message), `false` stops with an error |
-| `batch_size` | GPU 8, NPU 1 | Inputs per call. The model is compiled for this batch size; larger batches use the GPU better |
+| `batch_size` | GPU 8, NPU 1 | Inputs per call. The model is compiled for this batch size; larger batches use the GPU better. From 16 on, the model is also compiled for a quarter of it, for the rest of a frame (261 tiles with 32: 8 x 32 + 1 x 8 instead of 9 x 32, of which 27 only padding). Find the best value with `opennve benchmark-workflow --batch-size 8,32,64,128` |
 | `gpu_precision` | `"fp16"` | `fp16` (faster) or `fp32` (the same results as the CPU) |
 | `delegate` | `null` | TensorFlow Lite delegate: `"libedgetpu.so.1"` or `{"library": "...", "options": {"device": "usb"}}` |
 | `threads` | `"auto"` | CPU threads for operations that run on the CPU |

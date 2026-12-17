@@ -204,6 +204,8 @@ class Agent:
         size = self.config.batch_size or len(batch)
         if len(batch) == 0:
             return []
+        if getattr(backend, "chunks_itself", False):  # fixed-size model: it splits (and pads) itself
+            return backend.predict(batch)
         chunks = [backend.predict(batch[start : start + size]) for start in range(0, len(batch), size)]
         return [np.concatenate([chunk[index] for chunk in chunks]) for index in range(len(chunks[0]))]
 
@@ -282,7 +284,23 @@ def _stack_same_size(images: typing.Sequence[np.ndarray]) -> typing.Optional[np.
     first = np.shape(images[0])
     if len(first) != 3 or any(np.shape(image) != first for image in images):
         return None
-    return np.stack(images)
+    block = _common_block(images)
+    return block if block is not None else np.stack(images)
+
+
+def _common_block(images: typing.Sequence[np.ndarray]) -> typing.Optional[np.ndarray]:
+    """The array the images are the rows of, in order (the tiles of a frame are views into one
+    block, see split_into_tiles): used as the batch without copying. None if they are not."""
+    base = getattr(images[0], "base", None)
+    if (not isinstance(base, np.ndarray) or base.ndim != 4 or len(base) != len(images)
+            or base.shape[1:] != images[0].shape or not base.flags.c_contiguous):
+        return None
+    start, step = base.ctypes.data, base.strides[0]
+    for index, image in enumerate(images):
+        if (not isinstance(image, np.ndarray) or image.base is not base or image.dtype != base.dtype
+                or image.ctypes.data != start + index * step):
+            return None
+    return base
 
 
 def load_agents(path: PathLike) -> list["Agent"]:
