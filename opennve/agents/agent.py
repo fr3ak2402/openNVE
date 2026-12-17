@@ -123,23 +123,28 @@ class Agent:
         return shape[1], shape[2], shape[3]
 
     def _select_channels(self, data: np.ndarray) -> np.ndarray:
+        """The channels of an input (height x width x channels) or a batch (n x height x width x
+        channels) that the agent uses (preprocess.channels)."""
         if data.ndim == 2:
             data = data[:, :, None]
         channels = self.config.preprocess.channels
-        if data.shape[2] != 2:
-            return data if channels == "both" else data[:, :, :1]
+        if data.shape[-1] != 2:
+            return data if channels == "both" else data[..., :1]
         if channels == "both":
             return data
         if channels == "on":
-            return data[:, :, 1:2]
+            return data[..., 1:2]
         if channels == "off":
-            return data[:, :, 0:1]
+            return data[..., 0:1]
         if channels == "sum":
-            return data.sum(axis=2, keepdims=True)
-        return data.max(axis=2, keepdims=True)
+            return data.sum(axis=-1, keepdims=True)
+        return data.max(axis=-1, keepdims=True)
 
-    def prepare(self, images: typing.Sequence[np.ndarray], pad_to: typing.Optional[tuple[int, int]] = None) -> np.ndarray:
-        """Converts frames or tiles (height x width x channels) to a model input batch."""
+    def prepare(self, images: typing.Sequence[np.ndarray], pad_to: typing.Optional[tuple[int, int]] = None,
+                stacked: typing.Optional[np.ndarray] = None) -> np.ndarray:
+        """Converts frames or tiles (height x width x channels) to a model input batch.
+        stacked: the same images as one array (n x height x width x channels), if they all have
+        the same size: converted as a whole instead of one by one."""
         preprocess = self.config.preprocess
         model_height, model_width, model_channels = self._model_size()
         if preprocess.resize is not None:
@@ -148,6 +153,10 @@ class Agent:
             target = (model_height, model_width)
         else:
             target = None
+        if (stacked is not None and stacked.ndim == 4 and len(stacked)
+                and (pad_to is None or stacked.shape[1:3] == tuple(pad_to))
+                and (target is None or stacked.shape[1:3] == tuple(target))):
+            return self._finish_batch(self._select_channels(np.asarray(stacked, dtype=np.float32)), model_channels)
         prepared = []
         for image in images:
             image = np.asarray(image, dtype=np.float32)
@@ -171,6 +180,11 @@ class Agent:
                     "\"preprocess\": {\"pad\": true} or \"resize\": [width, height]"
                 )
             batch = np.stack(prepared)
+        return self._finish_batch(batch, model_channels)
+
+    def _finish_batch(self, batch: np.ndarray, model_channels: typing.Optional[int]) -> np.ndarray:
+        """Checks the channels, scales and orders a batch (n x height x width x channels) for the model."""
+        preprocess = self.config.preprocess
         if model_channels is not None and len(batch) and batch.shape[3] != model_channels:
             raise ValueError(
                 f"agent {self.name}: the model expects {model_channels} channel(s), the input has {batch.shape[3]} "
@@ -201,6 +215,7 @@ class Agent:
         frame = data if isinstance(data, Frame) else None
         tiles: typing.Optional[list[Tile]] = None
         pad_to = None
+        stacked = None  # the inputs as one array, if they have the same size (stacked only once)
         if frame is not None:
             if self.config.input == "tiles":
                 if not frame.tiles and frame.tile_rows == 0:
@@ -212,6 +227,7 @@ class Agent:
                 size = frame._tile_size or max([tile.width for tile in tiles] + [tile.height for tile in tiles] + [1])
                 pad_to = (size, size)
                 images = [tile.data for tile in tiles]
+                stacked = _stack_same_size(images)
             else:
                 images = [frame.data]
         elif isinstance(data, np.ndarray):
@@ -223,7 +239,8 @@ class Agent:
             size = max([tile.width for tile in tiles] + [tile.height for tile in tiles] + [1])
             pad_to = (size, size)
             images = [tile.data for tile in tiles]
-        batch = self.prepare(images, pad_to)
+            stacked = _stack_same_size(images)
+        batch = self.prepare(images, pad_to, stacked)
         start = time.perf_counter()
         outputs = self.predict_batch(batch)
         inference_ms = (time.perf_counter() - start) * 1000
@@ -245,6 +262,7 @@ class Agent:
             outputs=outputs,
             count=len(batch),
             logits=logits,
+            stacked=stacked,
         )
         predictions = decoder(context)
         if logits:
@@ -254,6 +272,17 @@ class Agent:
         return AgentResult(
             agent=self.name, frame=frame, predictions=predictions, outputs=outputs, inference_ms=inference_ms
         )
+
+
+def _stack_same_size(images: typing.Sequence[np.ndarray]) -> typing.Optional[np.ndarray]:
+    """The images as one array (n x height x width x channels) if they all have the same 3-d
+    shape, else None (edge tiles of another size: converted one by one)."""
+    if not images:
+        return None
+    first = np.shape(images[0])
+    if len(first) != 3 or any(np.shape(image) != first for image in images):
+        return None
+    return np.stack(images)
 
 
 def load_agents(path: PathLike) -> list["Agent"]:

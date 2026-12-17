@@ -26,6 +26,16 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - Every benchmark-workflow run writes `report.txt`: the whole report as text, with the time per
   step of each setting and the profiles, to send when asking for help with the speed.
 
+### Faster segmentation agents
+
+- The pre- and post-processing of segmentation agents works on the whole batch at once: the tiles
+  of a frame are stacked once and converted together, and the class map, counts, class and score
+  of every tile come from operations over the batch (one comparison per class instead of
+  `argmax` / `any` over the short class axis, no numpy calls per tile). About 2.6x faster in a
+  test with 104 tiles of 80 x 80 pixels and 3 classes (18.0 to 6.9 ms per frame without the
+  network), with the same results (`tests/test_agent_speed.py` compares them with the previous
+  implementation).
+
 ### Models for Hailo and Kria: `opennve compile`
 
 - `opennve compile agents.json --target hailo8l|hailo8|hailo10h|hailo15h|hailo15m|hailo15l|kria` /

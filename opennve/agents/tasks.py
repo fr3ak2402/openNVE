@@ -35,6 +35,7 @@ class TaskInput:
     outputs: list[np.ndarray]
     count: int
     logits: bool = False
+    stacked: typing.Optional[np.ndarray] = None  # images as one array (count x height x width x channels), if they are
 
     @property
     def config(self) -> PredictionConfig:
@@ -127,6 +128,134 @@ def _segmentation_batch_indices(task: TaskInput) -> list[int]:
 
 
 def _segmentation_batch(task: TaskInput, indices: list[int]) -> dict[int, Prediction]:
+    """The inputs whose output has their size, decoded together: every count and the class and
+    score of each input with operations over the whole batch, so the work per input is only
+    making its Prediction (the reference implementation is _segmentation_batch_reference)."""
+    config = task.config
+    count = len(indices)
+    every = count == task.count and indices == list(range(count))
+    output = task.outputs[0] if every else task.outputs[0][indices]
+    if task.agent.layout == "nchw":
+        output = output.transpose(0, 2, 3, 1)
+    values = np.asarray(output, dtype=np.float32)  # probabilities, or logits if task.logits
+    classes = values.shape[3]
+    class_maps, maxima = _argmax_last(values)  # the same for logits and probabilities
+    if every and task.stacked is not None:
+        images = task.stacked  # the inputs as one array already (Agent.predict)
+    else:
+        images = np.stack([task.images[index] for index in indices])
+    active = _any_last(images > config.activity_threshold) if images.shape[3] > 1 else images[..., 0] > config.activity_threshold
+    class_counts, active_counts = _class_counts(class_maps, active, classes)
+    targets = config.target_classes if config.target_classes is not None else list(range(1, classes))
+    is_target = np.zeros(max(classes, 256), bool)
+    is_target[[target for target in targets if 0 <= target < len(is_target)]] = True
+    target_mask = is_target[class_maps]
+    if config.mask_inactive:
+        target_mask &= active
+    if config.threshold is not None:
+        if task.logits:  # probability of the most likely class: 1 / sum(exp(logit - max logit))
+            total = np.zeros(maxima.shape, np.float32)
+            for channel in range(classes):
+                total += np.exp(values[..., channel] - maxima)
+            best = 1.0 / total
+        else:
+            best = maxima
+        target_mask &= best >= config.threshold
+    batch_index, ys, xs = np.nonzero(target_mask)
+    pixel_classes = class_maps[batch_index, ys, xs]
+    all_scores = values[batch_index, ys, xs]
+    if task.logits:
+        all_scores = _softmax(all_scores)
+    chosen = all_scores[np.arange(len(pixel_classes)), pixel_classes] if len(pixel_classes) else all_scores[:0, 0]
+    bounds = np.searchsorted(batch_index, np.arange(count + 1))
+    # class of each input: the most frequent class of its pixels (the lowest on a tie, as
+    # bincount().argmax()), score: the mean score of that class
+    pairs = batch_index * classes + pixel_classes
+    pixel_counts = np.bincount(pairs, minlength=count * classes).reshape(count, classes)
+    score_sums = np.bincount(pairs, weights=chosen, minlength=count * classes).reshape(count, classes)
+    best_class = pixel_counts.argmax(axis=1)
+    found = pixel_counts.sum(axis=1) > 0
+    activity_counts = np.stack([class_counts - active_counts, active_counts], axis=1)  # inputs x 2 x classes
+    labels = config.labels
+    results = {}
+    for position, index in enumerate(indices):
+        first, last = bounds[position], bounds[position + 1]
+        tile = task.tile(index)
+        offset_x, offset_y = (tile.x, tile.y) if tile is not None else (0, 0)
+        pixels = np.zeros(last - first, _PIXEL_DTYPE)
+        if last > first:
+            pixels["x"] = xs[first:last] + offset_x
+            pixels["y"] = ys[first:last] + offset_y
+            pixels["class_id"] = pixel_classes[first:last]
+            pixels["score"] = chosen[first:last]
+        summary = None
+        if found[position]:
+            class_id = int(best_class[position])
+            score = float(score_sums[position, class_id] / pixel_counts[position, class_id])
+            label = labels[class_id] if labels and class_id < len(labels) else None
+            summary = (class_id, label, score)
+        results[index] = _segmentation_prediction(
+            task,
+            index,
+            tile,
+            values[position],
+            class_maps[position],
+            pixels,
+            all_scores[first:last],
+            class_counts[position],
+            activity_counts[position],
+            summary,
+        )
+    return results
+
+
+_COUNT_LOOP_CLASSES = 16  # up to this many classes, count with one comparison per class, else bincount
+
+
+def _argmax_last(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """argmax over the last axis (uint8, the first one on a tie as np.argmax) and the maximum:
+    one comparison per channel, much faster than np.argmax over a short last axis."""
+    channels = values.shape[-1]
+    if channels > 255:
+        indices = np.argmax(values, axis=-1)
+        return indices, np.take_along_axis(values, indices[..., None], axis=-1)[..., 0]
+    maxima = values[..., 0].copy()
+    indices = np.zeros(maxima.shape, np.uint8)
+    for channel in range(1, channels):
+        current = values[..., channel]
+        larger = current > maxima
+        indices[larger] = channel
+        np.maximum(maxima, current, out=maxima)
+    return indices, maxima
+
+
+def _any_last(mask: np.ndarray) -> np.ndarray:
+    """mask.any(axis=-1), one channel at a time (faster for a short last axis)."""
+    result = mask[..., 0].copy()
+    for channel in range(1, mask.shape[-1]):
+        result |= mask[..., channel]
+    return result
+
+
+def _class_counts(class_maps: np.ndarray, active: np.ndarray, classes: int) -> tuple[np.ndarray, np.ndarray]:
+    """Pixels per input and class (inputs x classes), and the active ones among them."""
+    count = len(class_maps)
+    if classes <= _COUNT_LOOP_CLASSES:
+        class_counts = np.empty((count, classes), np.int64)
+        active_counts = np.empty((count, classes), np.int64)
+        for class_id in range(classes):
+            equal = class_maps == class_id
+            class_counts[:, class_id] = np.count_nonzero(equal.reshape(count, -1), axis=1)
+            active_counts[:, class_id] = np.count_nonzero((equal & active).reshape(count, -1), axis=1)
+        return class_counts, active_counts
+    flat = (np.arange(count, dtype=np.int64)[:, None, None] * classes + class_maps).ravel()
+    class_counts = np.bincount(flat, minlength=count * classes).reshape(count, classes)
+    active_counts = np.bincount(flat[active.ravel()], minlength=count * classes).reshape(count, classes)
+    return class_counts, active_counts
+
+
+def _segmentation_batch_reference(task: TaskInput, indices: list[int]) -> dict[int, Prediction]:
+    """The straightforward implementation of _segmentation_batch (for the tests: same results)."""
     config = task.config
     output = task.outputs[0][indices]
     if task.agent.layout == "nchw":
@@ -184,11 +313,15 @@ def _segmentation_batch(task: TaskInput, indices: list[int]) -> dict[int, Predic
     return results
 
 
-def _segmentation_prediction(task, index, tile, values, class_map, pixels, pixel_scores, class_counts, activity_counts):
-    """values: probabilities (height x width x classes), or logits if task.logits."""
+def _segmentation_prediction(task, index, tile, values, class_map, pixels, pixel_scores, class_counts, activity_counts,
+                             summary=None):
+    """values: probabilities (height x width x classes), or logits if task.logits. summary:
+    (class_id, label, score) if already computed for the whole batch."""
     config = task.config
     class_id = label = score = None
-    if len(pixels):
+    if summary is not None:
+        class_id, label, score = summary
+    elif len(pixels):
         class_id = int(np.bincount(pixels["class_id"]).argmax())
         score = float(pixels["score"][pixels["class_id"] == class_id].mean())
         if config.labels and class_id < len(config.labels):
