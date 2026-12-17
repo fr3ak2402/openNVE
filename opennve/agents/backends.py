@@ -409,7 +409,7 @@ def _accelerator_present(kind: str) -> bool:
     from ..system import accelerators
     from ._litert import litert_accelerators
 
-    if kind == "npu":  # an NPU and the runtime of a vendor (the Apple Neural Engine has none)
+    if kind == "npu":  # an NPU and the runtime of its vendor (Apple: Core AI, see _coreai)
         return any(device["type"] == "npu" for device in accelerators()) and any(
             npu["sdk_installed"] for npu in litert_accelerators()["npu"]
         )
@@ -424,6 +424,8 @@ CPU_STATIC_BATCH = 8
 
 def create_tflite_backend(config: AgentConfig) -> Backend:
     """TensorFlow Lite backend for the device of the configuration (see AgentConfig.device)."""
+    import sys
+
     from ..system import is_auto, standalone_interpreter_threads
     from ._litert import AcceleratorUnavailable, CompiledModelBackend
 
@@ -445,7 +447,9 @@ def create_tflite_backend(config: AgentConfig) -> Backend:
     threads = standalone_interpreter_threads() if is_auto(config.threads) else int(config.threads)
     reasons = []
     for kind in candidates:
-        batch_size = config.batch_size or (8 if kind == "gpu" else 1)
+        # GPU and the Apple Neural Engine: 8 inputs per call; other NPUs (compiled per call size): 1
+        apple_npu = kind == "npu" and sys.platform == "darwin"
+        batch_size = config.batch_size or (8 if kind == "gpu" or apple_npu else 1)
         # first everything on the accelerator; a GPU may also share the model with the CPU (not
         # with "auto"). An NPU is only used for the whole model: with the CPU in the set, LiteRT
         # cannot tell whether the NPU runs anything at all.

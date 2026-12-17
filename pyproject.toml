@@ -70,6 +70,9 @@ tflite = ["ai-edge-litert>=2.5"]
 npu-intel = ["ai-edge-litert[npu-intel]>=2.5"]
 # Qualcomm (Hexagon NPU) on Linux ARM64
 npu-qualcomm = ["ai-edge-litert-sdk-qualcomm"]
+# Apple Neural Engine (Core AI) on a Mac with Apple silicon and macOS 27: the Core AI runtime of
+# LiteRT and Apple's coreai-core, which compiles the models for it (openNVE does that on load)
+npu-apple = ["ai-edge-litert-sdk-apple-coreai>=2.5; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # Compressed HDF5 files of other tools (Blosc, LZ4, Zstd, Bitshuffle filters); h5py needs it to
 # read such files, openNVE loads it automatically if installed
 hdf5 = ["hdf5plugin>=5; python_version < '3.15'"]

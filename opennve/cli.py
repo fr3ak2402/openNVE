@@ -191,7 +191,8 @@ def _system(args) -> int:
     if litert.get("version"):
         parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
         for npu in litert.get("npu", []):
-            parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" (needs pip install {npu['install']})"))
+            parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else
+                                                 f" ({npu.get('reason') or 'needs pip install ' + npu['install']})"))
         if not litert.get("compiled_model"):
             parts = ["CPU only (GPU / NPU need ai-edge-litert 2.5 or newer)"]
         print(f"  LiteRT {litert['version']:<15}{', '.join(parts)}")

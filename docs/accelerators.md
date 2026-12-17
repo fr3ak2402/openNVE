@@ -7,7 +7,7 @@ with openNVE):
 | Device | Windows | Linux | macOS |
 |---|---|---|---|
 | `gpu` | WebGPU (Direct3D 12): NVIDIA, AMD, Intel | WebGPU (Vulkan): NVIDIA, AMD, Intel, Raspberry Pi 5 (V3D), Mali | Metal (Apple silicon) |
-| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | – (LiteRT 2.5 reaches the Apple Neural Engine through Core AI on macOS 27, with models compiled for it ahead of time; not supported by openNVE yet) |
+| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | Apple Neural Engine (Core AI, macOS 27, extra `npu-apple`, see [below](#apple-neural-engine)) |
 | `delegate` | TensorFlow Lite delegate libraries, for instance the Coral Edge TPU (`libedgetpu`) | | |
 
 Hailo accelerators (Hailo-8, Hailo-8L, Hailo-10H, Hailo-15; Raspberry Pi AI Kit, AI HAT+,
@@ -260,10 +260,45 @@ The NPU needs the runtime of its vendor, installed as an extra:
 pip install "opennve[npu-intel]" --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly
 # Qualcomm (Hexagon NPU, Linux ARM64)
 pip install "opennve[npu-qualcomm]"
+# Apple Neural Engine (macOS 27 on Apple silicon), see Apple Neural Engine above
+pip install "opennve[npu-apple]"
 ```
 
 and the NPU driver of the operating system (Windows: device manager → *Neural processors*;
 Linux: Intel `intel_vpu` / `/dev/accel`).
+
+## Apple Neural Engine
+
+Every Mac with Apple silicon has a Neural Engine. Since macOS 27, LiteRT 2.5 runs models on it
+through Apple's **Core AI**:
+
+```bash
+pip install "opennve[npu-apple]"     # LiteRT's Core AI runtime and Apple's coreai-core
+opennve info                          # NPU Apple Neural Engine (Core AI)
+```
+
+```json
+{"name": "insects", "model": "../models/unet.tflite", "frame": "tiles80", "device": "npu", "batch_size": 64}
+```
+
+- **Compiled ahead of time, automatically.** Core AI runs only models compiled for it; LiteRT
+  has no compiler for it at load time, and a plain `.tflite` would silently run on the CPU. So
+  openNVE compiles the model (made static for its batch size) with LiteRT's Core AI compiler
+  when the agent loads, in float16 (the Neural Engine computes in float16, int8 is not needed;
+  `"gpu_precision": "fp32"` keeps float32, then Core AI prefers the GPU), and keeps the result in
+  `~/.cache/opennve/coreai`, so the next load takes a moment only. Core AI specializes the
+  compiled model for the chip on its first load and keeps that in the same folder.
+- **Everything on the Neural Engine, or nothing.** With `"device": "npu"` every operator must
+  compile for Core AI (only the conversion of the float16 outputs to float32 runs on the CPU,
+  because the Neural Engine cannot write float32); otherwise the agent falls back as usual and
+  the log names the operators. `"device": ["npu", "cpu"]` accepts models that run partly on the
+  CPU.
+- **Results.** As on the GPU, openNVE compares the results of a test input with the CPU once.
+- **GPU and Neural Engine together:** `"device": ["gpu", "npu"]` lets both take windows; the
+  workflow benchmark tries it as the setting `gpu+npu`:
+  `opennve benchmark-workflow workflows.json --settings gpu,npu,gpu+npu --batch-size 32,64`.
+- Needs macOS 27 or newer; on macOS 26 and older `opennve info` says so and agents with
+  `"device": "npu"` fall back.
 
 ## Hailo
 

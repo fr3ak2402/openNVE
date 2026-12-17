@@ -416,7 +416,10 @@ def _macos_devices() -> list[dict[str, typing.Any]]:
             memory = int(match.group(1)) * (1024**3 if match.group(2) == "GB" else 1024**2)
         devices.append(_device("gpu", f"{name} ({cores} cores)" if cores else name, vendor, memory, "Metal"))
     if platform.machine() == "arm64":  # every Apple silicon chip has a Neural Engine
-        devices.append(_device("npu", "Apple Neural Engine", "Apple", None, "Core ML"))
+        # since macOS 27 Core AI runs models on it (LiteRT 2.5, see opennve.agents._coreai)
+        major = platform.mac_ver()[0].split(".")[0]
+        devices.append(_device("npu", "Apple Neural Engine", "Apple", None,
+                               "Core AI" if major.isdigit() and int(major) >= 27 else "Core ML"))
     return devices
 
 

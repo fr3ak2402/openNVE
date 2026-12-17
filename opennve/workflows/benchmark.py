@@ -35,9 +35,10 @@ SETTINGS: dict[str, typing.Union[str, list[str]]] = {
     "gpu+cpu": ["gpu", "cpu"],
     "npu": "npu",
     "npu+cpu": ["npu", "cpu"],
+    "gpu+npu": ["gpu", "npu"],
 }
 # folder of each setting in the output folder
-FOLDERS = {"cpu": "cpu", "gpu": "gpu", "gpu+cpu": "cpu_gpu", "npu": "npu", "npu+cpu": "cpu_npu"}
+FOLDERS = {"cpu": "cpu", "gpu": "gpu", "gpu+cpu": "cpu_gpu", "npu": "npu", "npu+cpu": "cpu_npu", "gpu+npu": "gpu_npu"}
 
 Say = typing.Callable[[str], None]
 
@@ -59,6 +60,8 @@ def available_settings(info: typing.Optional[dict] = None) -> list[str]:
         settings += ["gpu", "gpu+cpu"]
     if info.get("npus") and any(npu.get("sdk_installed") for npu in litert.get("npu", [])):
         settings += ["npu", "npu+cpu"]
+        if "gpu" in settings:  # both accelerators at the same time
+            settings.append("gpu+npu")
     return settings
 
 
@@ -82,7 +85,8 @@ def system_text(info: dict) -> str:
     litert = info.get("litert") or {}
     if litert.get("version"):
         parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
-        parts += [f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else " (runtime not installed)") for npu in litert.get("npu", [])]
+        parts += [f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" ({npu.get('reason') or 'runtime not installed'})")
+                  for npu in litert.get("npu", [])]
         lines.append(f"  LiteRT      {litert['version']}: {', '.join(parts)}")
     return "\n".join(lines)
 
