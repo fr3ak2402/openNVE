@@ -327,11 +327,14 @@ class CompiledModelBackend(Backend):
 
     batch_size: inputs per call (the model is compiled for this batch size).
     threads: CPU threads for operations that run on the CPU.
-    gpu_precision: "fp16" (default, faster) or "fp32".
+    gpu_precision: "fp16" (default, faster) or "fp32"; also the precision of models compiled for
+        the Apple Neural Engine (it computes in float16).
     cpu_fallback: False: all operations must run on the accelerator (else AcceleratorUnavailable);
         True: unsupported operations run on the CPU (device "gpu+cpu").
     verify: on a GPU / NPU, compare the results of a test input with the CPU once; if the classes
         differ (accelerator bugs), raise AcceleratorUnavailable.
+    On a Mac, "npu" is the Apple Neural Engine (opennve.agents._coreai): the model is compiled for
+    Core AI first (cached), which needs LiteRT 2.5, macOS 27 and pip install "opennve[npu-apple]".
     remainder: from batch size 16 on, also compile the model for a quarter of the batch size, for
         the last, incomplete chunk of a batch (less padding: 261 tiles with batch size 32 run as
         8 x 32 + 1 x 8 instead of 9 x 32).
@@ -352,6 +355,21 @@ class CompiledModelBackend(Backend):
         if data is None:
             with open(os.fspath(path), "rb") as file:
                 data = static_model(file.read(), self.batch_size)
+        reference_data = data  # the static model as it is, for the comparison with the CPU
+        # Apple Neural Engine: Core AI runs only models compiled for it ahead of time
+        self.coreai = False
+        if device == "npu":
+            from . import _coreai
+
+            if _coreai.is_apple_silicon():
+                state = _coreai.status()
+                if not state["available"]:
+                    raise AcceleratorUnavailable(f"NPU: {state['reason']}")
+                try:
+                    data = _coreai.compile_for_neural_engine(data, gpu_precision, allow_cpu=cpu_fallback)
+                except _coreai.CoreAiError as error:
+                    raise AcceleratorUnavailable(f"NPU: {os.path.basename(os.fspath(path))}: {error}") from error
+                self.coreai = True
         accelerator = {"cpu": HardwareAccelerator.CPU, "gpu": HardwareAccelerator.GPU, "npu": HardwareAccelerator.NPU}[device]
         if cpu_fallback and device != "cpu":
             accelerator |= HardwareAccelerator.CPU
@@ -359,6 +377,7 @@ class CompiledModelBackend(Backend):
             hardware_accelerators=accelerator,
             cpu_options=CpuOptions(num_threads=max(1, int(threads))) if device == "cpu" or cpu_fallback else None,
             gpu_options=GpuOptions(enforce_f32=gpu_precision == "fp32") if device == "gpu" else None,
+            **({"apple_coreai_options": _coreai.runtime_options()} if self.coreai else {}),
         )
         if device == "gpu" and "tensorflow" in __import__("sys").modules:
             # TensorFlow and the LiteRT GPU accelerator crash in the same process
@@ -398,7 +417,7 @@ class CompiledModelBackend(Backend):
             self._run(np.zeros(shape, dtype=np.float32))
         self.verification: typing.Optional[dict[str, typing.Any]] = None
         if verify and device != "cpu":
-            self._verify(path, data, device)
+            self._verify(path, reference_data, device)
         self._pads: dict = {}
         self._small: typing.Optional[CompiledModelBackend] = None
         small = remainder_size(self.batch_size) if remainder and shape and shape[0] == self.batch_size else None
@@ -501,8 +520,10 @@ class CompiledModelBackend(Backend):
 def litert_accelerators() -> dict[str, typing.Any]:
     """Accelerator libraries of the installed LiteRT: {"version", "compiled_model", "gpu", "npu"}.
     gpu: "WebGPU", "Metal", "OpenCL" or None; npu: the vendor dispatch libraries of this platform (Intel
-    OpenVINO, Qualcomm, MediaTek, Google Tensor): {"name", "sdk_installed", "install"} (the
-    runtime SDK of the vendor is a separate package, "install" names it)."""
+    OpenVINO, Qualcomm, MediaTek, Google Tensor; Apple Core AI on a Mac with Apple silicon):
+    {"name", "sdk_installed", "install"} (the runtime SDK of the vendor is a separate package,
+    "install" names it; for Apple "sdk_installed" also needs macOS 27, "reason" says what is
+    missing)."""
     import importlib.metadata
     import importlib.util
     import pathlib
@@ -531,4 +552,10 @@ def litert_accelerators() -> dict[str, typing.Any]:
             if dispatch.is_dir() and any(dispatch.iterdir()):
                 installed = module is None or importlib.util.find_spec(module) is not None
                 npu.append({"name": name, "sdk_installed": installed, "install": install})
+    from . import _coreai
+
+    if _coreai.is_apple_silicon():  # the Neural Engine: Core AI runtime in its own package, macOS 27
+        state = _coreai.status()
+        npu.append({"name": _coreai.NAME, "sdk_installed": state["available"], "install": _coreai.INSTALL,
+                    "reason": state["reason"]})
     return {"version": version, "compiled_model": compiled_model_available(), "gpu": gpu, "npu": npu}

@@ -7,7 +7,7 @@ import pathlib
 import pytest
 
 import opennve
-from opennve.workflows.benchmark import SETTINGS, available_settings
+from opennve.workflows.benchmark import FOLDERS, SETTINGS, available_settings
 
 from test_agents import _has_tflite
 from test_workflows import raw_file  # noqa: F401  (fixture)
@@ -224,7 +224,10 @@ def test_available_settings():
     assert available_settings(info) == ["cpu", "gpu", "gpu+cpu"]
     info = {"litert": {"compiled_model": True, "gpu": None, "npu": [{"name": "x", "sdk_installed": True}]}, "npus": [{"name": "x"}]}
     assert available_settings(info) == ["cpu", "npu", "npu+cpu"]
-    assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu"}
+    info = {"litert": {"compiled_model": True, "gpu": "Metal", "npu": [{"name": "x", "sdk_installed": True}]},
+            "npus": [{"name": "x"}]}
+    assert available_settings(info) == ["cpu", "gpu", "gpu+cpu", "npu", "npu+cpu", "gpu+npu"]
+    assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu", "gpu+npu"} == set(FOLDERS)
 
 
 def test_usage_monitor():

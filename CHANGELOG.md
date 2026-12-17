@@ -4,6 +4,18 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Apple Neural Engine
+
+- Agents with `"device": "npu"` run on the Neural Engine of a Mac with Apple silicon and macOS
+  27, through LiteRT 2.5 and Apple's Core AI (`pip install "opennve[npu-apple]"`). Core AI runs
+  only models compiled for it, so openNVE compiles every model when the agent loads (float16,
+  `opennve.agents._coreai`), keeps it in `~/.cache/opennve/coreai`, accepts it only if every
+  operator runs in Core AI (except the conversion of the outputs to float32) and compares the
+  results with the CPU once. `opennve info` and the benchmarks show the Neural Engine and why it
+  is not available (macOS older than 27, runtime not installed); GPU and Neural Engine agents get
+  8 inputs per call by default.
+- Benchmark setting `gpu+npu`: the GPU and the Neural Engine take windows at the same time.
+
 ### Dependencies
 
 - LiteRT 2.5 or newer (`ai-edge-litert>=2.5`): its GPU / NPU path releases Python's interpreter
