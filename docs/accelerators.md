@@ -274,7 +274,7 @@ through Apple's **Core AI**:
 
 ```bash
 pip install "opennve[npu-apple]"     # LiteRT's Core AI runtime and Apple's coreai-core
-opennve info                          # NPU Apple Neural Engine (Core AI)
+opennve system                        # NPU Apple Neural Engine (Core AI)
 ```
 
 ```json
@@ -297,7 +297,7 @@ opennve info                          # NPU Apple Neural Engine (Core AI)
 - **GPU and Neural Engine together:** `"device": ["gpu", "npu"]` lets both take windows; the
   workflow benchmark tries it as the setting `gpu+npu`:
   `opennve benchmark-workflow workflows.json --settings gpu,npu,gpu+npu --batch-size 32,64`.
-- Needs macOS 27 or newer; on macOS 26 and older `opennve info` says so and agents with
+- Needs macOS 27 or newer; on macOS 26 and older `opennve system` says so and agents with
   `"device": "npu"` fall back.
 
 ## Hailo
