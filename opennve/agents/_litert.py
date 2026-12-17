@@ -18,7 +18,7 @@ import typing
 
 import numpy as np
 
-from .backends import Backend, ModelInput
+from .backends import Backend, ModelInput, remainder_size, run_in_chunks
 
 DEVICES = ("cpu", "gpu", "npu", "auto")
 
@@ -313,10 +313,16 @@ class CompiledModelBackend(Backend):
         True: unsupported operations run on the CPU (device "gpu+cpu").
     verify: on a GPU / NPU, compare the results of a test input with the CPU once; if the classes
         differ (accelerator bugs), raise AcceleratorUnavailable.
+    remainder: from batch size 16 on, also compile the model for a quarter of the batch size, for
+        the last, incomplete chunk of a batch (less padding: 261 tiles with batch size 32 run as
+        8 x 32 + 1 x 8 instead of 9 x 32).
     """
 
+    chunks_itself = True  # predict takes batches of any size
+
     def __init__(self, path, device: str, batch_size: int = 1, threads: int = 1, gpu_precision: str = "fp16",
-                 cpu_fallback: bool = False, verify: bool = True, data: typing.Optional[bytes] = None):
+                 cpu_fallback: bool = False, verify: bool = True, data: typing.Optional[bytes] = None,
+                 remainder: bool = True):
         with _QuietStderr():
             _require_compiled_model()
             from ai_edge_litert.compiled_model import CompiledModel
@@ -374,10 +380,25 @@ class CompiledModelBackend(Backend):
         self.verification: typing.Optional[dict[str, typing.Any]] = None
         if verify and device != "cpu":
             self._verify(path, data, device)
+        self._pads: dict = {}
+        self._small: typing.Optional[CompiledModelBackend] = None
+        small = remainder_size(self.batch_size) if remainder and shape and shape[0] == self.batch_size else None
+        if small:
+            try:
+                with open(os.fspath(path), "rb") as file:
+                    small_data = static_model(file.read(), small)
+                backend = CompiledModelBackend(path, device, small, threads, gpu_precision, cpu_fallback,
+                                               verify=False, data=small_data, remainder=False)
+                if backend._shape[0] == small:
+                    self._small = backend
+                else:  # the model has a fixed batch size
+                    backend.close()
+            except Exception:  # padding as before
+                self._small = None
 
     def _verify(self, path, data: bytes, device: str):
         test = np.random.default_rng(12345).random(self._shape).astype(np.float32)
-        reference = CompiledModelBackend(path, "cpu", self.batch_size, 1, verify=False, data=data)
+        reference = CompiledModelBackend(path, "cpu", self.batch_size, 1, verify=False, data=data, remainder=False)
         try:
             expected = reference._run(test)[0].astype(np.float32)
         finally:
@@ -395,7 +416,9 @@ class CompiledModelBackend(Backend):
             self.close()
             raise AcceleratorUnavailable(f"{device.upper()}: results of {model} differ from the CPU ({details})")
 
-    def _run(self, batch: np.ndarray) -> list[np.ndarray]:
+    def _run(self, batch: np.ndarray, copy: bool = True) -> list[np.ndarray]:
+        """One call with a batch of exactly the compiled size. copy=False: the outputs may share
+        memory with LiteRT until the next call."""
         dtype = self.input.dtype
         if np.issubdtype(dtype, np.integer) and self._input_quantization:
             scale, zero_point = self._input_quantization
@@ -411,25 +434,24 @@ class CompiledModelBackend(Backend):
             if np.issubdtype(output_dtype, np.integer) and quantization:
                 scale, zero_point = quantization
                 output = (output.astype(np.float32) - zero_point) * scale
-            results.append(np.array(output))
+            results.append(np.array(output) if copy else output)
         return results
 
     def predict(self, batch: np.ndarray) -> list[np.ndarray]:
-        count = len(batch)
-        if count == 0:
+        if len(batch) == 0:
             return []
-        size = self.batch_size
-        results: list[list[np.ndarray]] = []
-        for start in range(0, count, size):
-            chunk = batch[start : start + size]
-            if len(chunk) < size:
-                chunk = np.concatenate([chunk, np.zeros((size - len(chunk),) + chunk.shape[1:], chunk.dtype)])
-            outputs = self._run(chunk)
-            results.append([output[: min(size, count - start)] for output in outputs])
-        return [np.concatenate([result[index] for result in results]) for index in range(len(results[0]))]
+        small = self._small
+        # the outputs are copied into the result arrays at once: no extra copy in _run
+        return run_in_chunks(batch, self.batch_size, lambda chunk: self._run(chunk, copy=False),
+                             small.batch_size if small else None,
+                             (lambda chunk: small._run(chunk, copy=False)) if small else None, self._pads)
 
     def close(self):
         import gc
+
+        small, self._small = getattr(self, "_small", None), None
+        if small is not None:
+            small.close()
 
         with _QuietStderr():  # LiteRT logs when it releases the accelerator
             model, self.model = self.model, None

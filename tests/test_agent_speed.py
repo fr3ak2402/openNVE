@@ -77,6 +77,12 @@ def test_agent_stacks_tiles_once(tmp_path):
     images = [rng.random((8, 8, 2)).astype(np.float32) for _ in range(5)]
     assert _stack_same_size(images).shape == (5, 8, 8, 2)
     assert _stack_same_size(images[:4] + [images[4][:6]]) is None and _stack_same_size([]) is None
+    # the tiles of a frame are rows of one block: used without copying
+    block = np.stack(images)
+    rows = [block[index] for index in range(5)]
+    assert _stack_same_size(rows) is block
+    assert _stack_same_size(rows[::-1]) is not block and _stack_same_size(rows[:4]) is not block
+    np.testing.assert_array_equal(_stack_same_size(rows[::-1]), block[::-1])
     for channels, scale, layout in itertools.product(["both", "on", "off", "sum", "max"], [1.0, 0.5], ["nhwc", "nchw"]):
         config = AgentConfig.from_dict({"name": "a", "model": "none.tflite", "preprocess": {
             "channels": channels, "scale": scale, "layout": layout}})
