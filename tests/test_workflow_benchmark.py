@@ -105,10 +105,13 @@ def test_sampling_profiler():
 
     items = queue.Queue()
 
-    def work():
-        total = 0
-        for value in range(2_000_000):
-            total += value * value
+    def work():  # at least 0.3 s, so that every thread is sampled also on a fast computer
+        import time
+
+        total, end = 0, time.perf_counter() + 0.3
+        while time.perf_counter() < end:
+            for value in range(10_000):
+                total += value * value
         items.put(total)
 
     def wait():
