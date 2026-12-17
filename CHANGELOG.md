@@ -35,6 +35,22 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - With `--batch-size`, "Model alone" measures the model with every batch size of the runs (a
   multiple of the batch size as inputs, without padding): the ceiling of each run.
 
+### Faster segmentation agents
+
+- The pre- and post-processing of segmentation agents works on the whole batch at once: the tiles
+  of a frame are stacked once and converted together, and the class map, counts, class and score
+  of every tile come from operations over the batch (one comparison per class instead of
+  `argmax` / `any` over the short class axis, no numpy calls per tile). About 2.6x faster in a
+  test with 104 tiles of 80 x 80 pixels and 3 classes (18.0 to 6.9 ms per frame without the
+  network), with the same results (`tests/test_agent_speed.py` compares them with the previous
+  implementation).
+- Less padding: models compiled for a batch size of 16 or more (GPU, NPU, CPU with a static
+  batch) are also compiled for a quarter of it, which runs the rest of a frame. With batch size
+  128 and 261 tiles, 288 (2 x 128 + 1 x 32) instead of 384 inputs are computed.
+- Fewer copies: the tiles of a frame are one array already, used as the batch without stacking
+  them again; the outputs of the chunks are written into one array instead of concatenated, and
+  backends that split a batch themselves get it whole.
+
 ### Models for Hailo and Kria: `opennve compile`
 
 - `opennve compile agents.json --target hailo8l|hailo8|hailo10h|hailo15h|hailo15m|hailo15l|kria` /
