@@ -244,7 +244,7 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     """Runs the workflow once with the agents on the devices of the setting. profile: also
     sample where the threads of each step spend their time (opennve.profiler). batch_size:
     inputs per model call of the agents (None: as configured); the result is then named
-    "<setting> b<batch_size>". accelerator_threads: agent threads per GPU / NPU (None: 2);
+    "<setting> b<batch_size>". accelerator_threads: agent threads per GPU / NPU (None: automatic, AgentStep.default_accelerator_threads);
     the name then ends with " t<threads>"."""
     import contextlib
 

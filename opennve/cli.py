@@ -775,7 +775,7 @@ def main(argv=None) -> int:
                               "batch size (default: the batch size of the agents)")
     command.add_argument("--accelerator-threads", type=_batch_sizes, metavar="N[,N...]",
                          help="agent threads per GPU / NPU to try, for instance 2,3,4: each setting with an "
-                              "accelerator runs once per value (default: 2)")
+                              "accelerator runs once per value (default: automatic, 2 to 4)")
     command.add_argument("--profile", action="store_true",
                          help="also measure where each step spends its time (functions per step, sampled every 5 ms); "
                               "the folder gets report.txt with everything")

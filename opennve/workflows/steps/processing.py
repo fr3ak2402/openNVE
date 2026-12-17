@@ -185,8 +185,9 @@ class AgentStep(Step):
     threads). With a fixed number of step threads, agents with "threads": "auto" share the cores:
     interpreter threads = cores / step threads. TensorFlow models run in one thread (TensorFlow
     uses all cores itself). GPU / NPU agents (and accelerator plugins like Hailo) get
-    accelerator_threads threads (default 2): while one thread waits for the accelerator, the
-    others prepare and decode their windows on the CPU.
+    accelerator_threads threads: while one thread waits for the accelerator, the others prepare
+    and decode their windows on the CPU. Default: 2; LiteRT agents with LiteRT 2.5 or newer one
+    per 4 cores, 2 to 4 (see default_accelerator_threads).
 
     Several devices ("device": ["gpu", "cpu"]): accelerator_threads per accelerator, the other cores run
     the model on the CPU (one thread each); every thread takes the next window when it is free,
@@ -196,12 +197,29 @@ class AgentStep(Step):
     PARAMETERS = {"agent": None, "frame": None, "accelerator_threads": None}
     DEFAULT_THREADS = "auto"
     HEAVY = True
-    ACCELERATOR_THREADS = 2  # threads per GPU / NPU without "accelerator_threads"
+    ACCELERATOR_THREADS = 2  # threads per GPU / NPU without "accelerator_threads" ...
+    LITERT_ACCELERATOR_THREADS = 4  # ... at most for LiteRT agents with LiteRT 2.5 or newer
 
-    @property
-    def _per_accelerator(self) -> int:
+    def _per_accelerator(self, cpus: int) -> int:
         value = self.params.get("accelerator_threads")
-        return self.ACCELERATOR_THREADS if value is None else int(value)
+        return self.default_accelerator_threads(cpus) if value is None else int(value)
+
+    def default_accelerator_threads(self, cpus: int) -> int:
+        """Threads per GPU / NPU without "accelerator_threads". LiteRT agents with LiteRT 2.5 or
+        newer, which releases Python's interpreter lock while it computes: one thread per 4 cores,
+        2 to 4 (16 cores: 4), so that several threads prepare and decode windows while the GPU
+        computes (Mac Studio M4 Max: 27.7 s with 2 threads, 19.9 s with 4). Otherwise 2 (LiteRT
+        2.4 held the lock and more threads made it slower; other accelerator backends, for
+        instance Hailo)."""
+        accelerated = [config for config in self._tflite() if self._accelerated(config) or self._devices(config)]
+        if not accelerated or any(config.resolved_backend != "tflite" or config.delegate is not None
+                                  for config in accelerated):
+            return self.ACCELERATOR_THREADS
+        from ...agents._litert import releases_interpreter_lock
+
+        if not releases_interpreter_lock():
+            return self.ACCELERATOR_THREADS
+        return max(self.ACCELERATOR_THREADS, min(self.LITERT_ACCELERATOR_THREADS, int(cpus) // 4))
 
     def _tflite(self):
         """Agents whose threads the step plans: backends registered with threads="planned"
@@ -251,11 +269,11 @@ class AgentStep(Step):
             return 1
         mixed = self._mixed()
         if mixed:
-            return max(sum(self._mixed_threads(self._devices(config), cpus, self._per_accelerator)) for config in mixed)
+            return max(sum(self._mixed_threads(self._devices(config), cpus, self._per_accelerator(cpus))) for config in mixed)
         if all(self._accelerated(config) for config in tflite):
             # GPU / NPU: one model per thread on the same accelerator; several threads overlap
             # the preparation and decoding (CPU) with the inference
-            return max(1, min(cpus, self._per_accelerator))
+            return max(1, min(cpus, self._per_accelerator(cpus)))
         fixed = [config.threads for config in tflite if not is_auto(config.threads)]
         if fixed:
             return max(1, cpus // max(fixed))
@@ -277,7 +295,7 @@ class AgentStep(Step):
             for config in mixed:
                 devices = self._devices(config)
                 accelerators = [device for device in devices if device != "cpu"]
-                accelerator_threads, _ = self._mixed_threads(devices, cpus, self._per_accelerator)
+                accelerator_threads, _ = self._mixed_threads(devices, cpus, self._per_accelerator(cpus))
                 if "cpu" in devices:  # at least one CPU thread
                     accelerator_threads = min(accelerator_threads, max(0, threads - 1))
                 else:
