@@ -11,6 +11,11 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   threads) keep working meanwhile; 2.4 held it, and on a Mac Studio M4 Max a GPU workflow
   reached only half of what the model alone could do. `opennve.agents._litert.releases_interpreter_lock()`
   tells which applies; the benchmark note about the lock appears only with 2.4.
+- More GPU / NPU threads by default with LiteRT 2.5: one agent thread per 4 cores, 2 to 4 (16
+  cores: 4), because the threads now prepare and decode windows while the GPU computes. On a Mac
+  Studio M4 Max (U-Net, 80 x 80 tiles, batch size 64) a workflow took 19.9 s with 4 threads
+  against 27.7 s with 2, 89 % of what the model alone does on the GPU. LiteRT 2.4 and other
+  accelerator backends (Hailo, ...) keep 2; `"accelerator_threads"` on the agent step overrides it.
 - Tested with the latest versions of all dependencies (numpy 2.5, OpenCV 5.1, h5py 3.16,
   flatbuffers 26, pandas 3.1, PyTables 3.11, hdf5plugin 7.1, psutil 7.2, pytest 9.2).
 

@@ -149,7 +149,7 @@ asking for help with the speed.
 | `--usage` | Also measure the CPU, GPU and RAM usage of each setting (one sample per second) |
 | `--profile` | Also measure where each step spends its time: the call stacks of all workflow threads are sampled every 5 ms; per step the busy share (against waiting for items) and the functions that ran (*self*) and that were on the stack (*total*). Time in C code (the model, numpy, OpenCV) counts for the Python function that called it. Per setting in `profile.txt`, all in `report.txt` |
 | `--batch-size` | Inputs per model call to try, comma separated, for instance `8,32,64,128`: each setting runs once per batch size (`gpu b32`, ...; `batch_size` of the agents, default: as configured). On a GPU, larger batches mean fewer calls per frame; the best value depends on the model and the GPU |
-| `--accelerator-threads` | Agent threads per GPU / NPU to try, comma separated, for instance `2,3,4`: each setting with an accelerator runs once per value (`gpu t3`, ...; `accelerator_threads` of the agent step, default 2); the `cpu` setting runs once. More threads prepare the next windows while the accelerator computes |
+| `--accelerator-threads` | Agent threads per GPU / NPU to try, comma separated, for instance `2,3,4`: each setting with an accelerator runs once per value (`gpu t3`, ...; `accelerator_threads` of the agent step, default automatic: 2 to 4 with LiteRT 2.5, see [GPU and NPU](accelerators.md)); the `cpu` setting runs once. More threads prepare the next windows while the accelerator computes |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
