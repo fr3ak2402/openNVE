@@ -193,7 +193,7 @@ def _system(args) -> int:
         for npu in litert.get("npu", []):
             parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" (needs pip install {npu['install']})"))
         if not litert.get("compiled_model"):
-            parts = ["CPU only (GPU / NPU need ai-edge-litert 2.4 or newer)"]
+            parts = ["CPU only (GPU / NPU need ai-edge-litert 2.5 or newer)"]
         print(f"  LiteRT {litert['version']:<15}{', '.join(parts)}")
     else:
         print("  LiteRT                not installed")

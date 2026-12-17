@@ -34,11 +34,13 @@ dependencies = [
     "psutil>=6",
     # Display (frame.to_image, examples), resizing of agent inputs
     "opencv-python>=4.10",
-    # Agents: TensorFlow Lite models (.tflite) with LiteRT, on the CPU, the GPU (2.4: WebGPU on
+    # Agents: TensorFlow Lite models (.tflite) with LiteRT, on the CPU, the GPU (WebGPU on
     # Windows / Linux, Metal on macOS) or an NPU (vendor SDK, extras "npu-intel" / "npu-qualcomm").
     # LiteRT has wheels for Windows x64 / ARM64, Linux x64 / ARM64 and macOS ARM64 (Python 3.14);
-    # elsewhere it is skipped and .tflite models run with TensorFlow (extra "tensorflow")
-    "ai-edge-litert>=2.4; python_version < '3.15' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
+    # elsewhere it is skipped and .tflite models run with TensorFlow (extra "tensorflow").
+    # 2.5: the GPU / NPU path releases Python's interpreter lock while it computes, so the other
+    # workflow threads keep working (2.4 held it)
+    "ai-edge-litert>=2.5; python_version < '3.15' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
     # GPU / NPU agents: openNVE rewrites .tflite models in memory (static shapes); also needed by LiteRT
     "flatbuffers>=24.3; python_version < '3.15' and (sys_platform != 'darwin' or platform_machine == 'arm64')",
 ]
@@ -61,11 +63,11 @@ tensorflow = ["tf-nightly"]
 # (ROCm, Intel XPU, CPU-only Linux) come from https://pytorch.org/get-started
 pytorch = ["torch>=2.6"]
 # LiteRT on its own (already a dependency where wheels exist)
-tflite = ["ai-edge-litert>=2.4"]
+tflite = ["ai-edge-litert>=2.5"]
 # NPU runtimes for agents with "device": "npu" (see docs/accelerators.md).
 # Intel Core Ultra (AI Boost, OpenVINO): the SDK needs the OpenVINO nightly index:
 #   pip install "opennve[npu-intel]" --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly
-npu-intel = ["ai-edge-litert[npu-intel]>=2.4"]
+npu-intel = ["ai-edge-litert[npu-intel]>=2.5"]
 # Qualcomm (Hexagon NPU) on Linux ARM64
 npu-qualcomm = ["ai-edge-litert-sdk-qualcomm"]
 # Compressed HDF5 files of other tools (Blosc, LZ4, Zstd, Bitshuffle filters); h5py needs it to

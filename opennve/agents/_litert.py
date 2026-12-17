@@ -32,10 +32,29 @@ def compiled_model_available() -> bool:
     return True
 
 
+def litert_version() -> typing.Optional[tuple[int, ...]]:
+    """The version of the installed ai-edge-litert as numbers, (2, 5, 0); None if not installed."""
+    import importlib.metadata
+    import re
+
+    try:
+        text = importlib.metadata.version("ai-edge-litert")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def releases_interpreter_lock() -> bool:
+    """Whether LiteRT's CompiledModel (GPU / NPU) lets other Python threads run while it computes:
+    from LiteRT 2.5 on (2.4 held Python's interpreter lock for the whole inference)."""
+    version = litert_version()
+    return version is not None and version >= (2, 5)
+
+
 def _require_compiled_model():
     if not compiled_model_available():
         raise ImportError(
-            "GPU and NPU agents need LiteRT 2.4 or newer: pip install --upgrade \"ai-edge-litert>=2.4\""
+            "GPU and NPU agents need LiteRT 2.4 or newer (2.5 recommended): pip install --upgrade \"ai-edge-litert>=2.5\""
         )
 
 

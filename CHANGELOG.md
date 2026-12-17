@@ -4,6 +4,16 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 
 ## [1.3.0] - unreleased
 
+### Dependencies
+
+- LiteRT 2.5 or newer (`ai-edge-litert>=2.5`): its GPU / NPU path releases Python's interpreter
+  lock while it computes, so the other threads of a workflow (frames, decoding, further agent
+  threads) keep working meanwhile; 2.4 held it, and on a Mac Studio M4 Max a GPU workflow
+  reached only half of what the model alone could do. `opennve.agents._litert.releases_interpreter_lock()`
+  tells which applies; the benchmark note about the lock appears only with 2.4.
+- Tested with the latest versions of all dependencies (numpy 2.5, OpenCV 5.1, h5py 3.16,
+  flatbuffers 26, pandas 3.1, PyTables 3.11, hdf5plugin 7.1, psutil 7.2, pytest 9.2).
+
 ### Profiling
 
 - `opennve benchmark-workflow --profile` (`benchmark_workflow(profile=True)`): where each step
