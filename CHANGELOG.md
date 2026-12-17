@@ -17,6 +17,8 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
 - Agent step `"accelerator_threads": n`: threads per GPU / NPU (default 2), also for several
   devices. `opennve benchmark-workflow --accelerator-threads 2,3,4` tries several values
   (`gpu t3`, ...).
+- With `--batch-size`, "Model alone" measures the model with every batch size of the runs (a
+  multiple of the batch size as inputs, without padding): the ceiling of each run.
 
 ### Models for Hailo and Kria: `opennve compile`
 

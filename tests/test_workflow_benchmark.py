@@ -119,6 +119,16 @@ def test_batch_sizes(raw_file, tmp_path):  # noqa: F811
 
 
 @needs_tflite
+def test_model_alone_per_batch_size(raw_file, tmp_path):  # noqa: F811
+    """The model alone runs with every batch size of the runs: the ceiling of each."""
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], blocks=2,
+                                        output=tmp_path / "output", batch_sizes=[4, 16])
+    assert [(entry["requested"], entry["batch_size"]) for entry in report["model"]] == [("cpu", 4), ("cpu", 16)]
+    assert all(entry["inputs"] % entry["batch_size"] == 0 for entry in report["model"])  # no padding
+    assert "per batch size" in opennve.benchmark_workflow_report(report)
+
+
+@needs_tflite
 def test_accelerator_threads(raw_file, tmp_path):  # noqa: F811
     """The cpu setting runs once; the threads reach the agent step (here: CPU only, so the
     plan does not change, but the runs are named and kept apart)."""
