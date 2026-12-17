@@ -27,6 +27,9 @@ All notable changes to openNVE. Versions follow [semantic versioning](https://se
   step of each setting and the profiles, to send when asking for help with the speed.
 - `opennve benchmark-workflow --batch-size 8,32,64,128` (`benchmark_workflow(batch_sizes=[...])`):
   each setting runs once per batch size of the agents (`gpu b32`, ...), to find the best one.
+- Agent step `"accelerator_threads": n`: threads per GPU / NPU (default 2), also for several
+  devices. `opennve benchmark-workflow --accelerator-threads 2,3,4` tries several values
+  (`gpu t3`, ...).
 
 ### Faster segmentation agents
 

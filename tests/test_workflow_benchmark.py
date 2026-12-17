@@ -118,6 +118,33 @@ def test_batch_sizes(raw_file, tmp_path):  # noqa: F811
                                    output=tmp_path / "output", batch_sizes=[0])
 
 
+@needs_tflite
+def test_accelerator_threads(raw_file, tmp_path):  # noqa: F811
+    """The cpu setting runs once; the threads reach the agent step (here: CPU only, so the
+    plan does not change, but the runs are named and kept apart)."""
+    workflows = _workflows(tmp_path, raw_file)
+    report = opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False, blocks=2,
+                                        output=tmp_path / "output", accelerator_threads=[2, 3])
+    assert report["accelerator_threads"] == [2, 3]
+    assert [result["setting"] for result in report["workflows"]] == ["cpu"]
+    assert opennve.workflows.benchmark.setting_label("gpu", 64, 3) == "gpu b64 t3"
+    with pytest.raises(ValueError):
+        opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                   output=tmp_path / "output", accelerator_threads=[0])
+
+
+def test_accelerator_threads_in_workflow_config():
+    from opennve.workflows.benchmark import _workflow_config
+    from opennve.workflows.engine import WorkflowConfig
+
+    config = WorkflowConfig.from_dict({"name": "w", "steps": [
+        {"type": "recording", "path": "x.h5"}, {"type": "agent", "agent": {"name": "a", "model": "m.tflite"}}]})
+    changed = _workflow_config(config, [], "gpu", None, "fp16", None, None, pathlib.Path("out"), 32, 3)
+    agent_step = changed.steps[1]
+    assert agent_step["accelerator_threads"] == 3 and agent_step["agent"]["batch_size"] == 32
+    assert "accelerator_threads" not in config.steps[1]  # the original stays as it is
+
+
 def test_batch_size_option():
     import argparse
 

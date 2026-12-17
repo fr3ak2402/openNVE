@@ -243,7 +243,10 @@ In Python: `report = opennve.benchmark_workflow("config/workflows.json", "insect
 - **NPU:** used only if it runs the whole model. NPUs are usually fastest with int8 models
   (see [Neural networks](networks.md), `to_tflite(..., "int8")`).
 - **Threads:** an agent step with GPU / NPU agents uses 2 threads with `"threads": "auto"` (one
-  model each), so preparing and decoding the tiles overlaps with the inference.
+  model each), so preparing and decoding the tiles overlaps with the inference. More threads per
+  accelerator: `"accelerator_threads": 3` on the agent step (`{"type": "agent", "agent": "insects",
+  "accelerator_threads": 3}`), also for several devices. Which value is fastest depends on the model
+  and the GPU: `opennve benchmark-workflow ... --accelerator-threads 2,3,4`.
 
 ## NPU runtimes
 

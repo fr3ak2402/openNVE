@@ -228,9 +228,9 @@ def _batch_sizes(text: str) -> list[int]:
     try:
         values = [int(item) for item in text.split(",") if item.strip()]
     except ValueError:
-        raise argparse.ArgumentTypeError(f"batch sizes must be integers, comma separated: {text}")
+        raise argparse.ArgumentTypeError(f"must be integers, comma separated: {text}")
     if not values or any(value <= 0 for value in values):
-        raise argparse.ArgumentTypeError(f"batch sizes must be positive integers: {text}")
+        raise argparse.ArgumentTypeError(f"must be positive integers: {text}")
     return values
 
 
@@ -242,7 +242,7 @@ def _benchmark_workflow(args) -> int:
         report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
                                     precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
                                     model=not args.skip_model, output=args.output, usage=args.usage,
-                                    batch_sizes=args.batch_size,
+                                    batch_sizes=args.batch_size, accelerator_threads=args.accelerator_threads,
                                     profile=args.profile,
                                     say=(lambda line: None) if args.json else print)
     except ValueError as error:
@@ -773,6 +773,9 @@ def main(argv=None) -> int:
     command.add_argument("--batch-size", type=_batch_sizes, metavar="N[,N...]",
                          help="inputs per model call to try, for instance 8,32,64,128: each setting runs once per "
                               "batch size (default: the batch size of the agents)")
+    command.add_argument("--accelerator-threads", type=_batch_sizes, metavar="N[,N...]",
+                         help="agent threads per GPU / NPU to try, for instance 2,3,4: each setting with an "
+                              "accelerator runs once per value (default: 2)")
     command.add_argument("--profile", action="store_true",
                          help="also measure where each step spends its time (functions per step, sampled every 5 ms); "
                               "the folder gets report.txt with everything")
