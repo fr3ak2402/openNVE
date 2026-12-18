@@ -69,11 +69,13 @@ jobs:
           ls dist
 
       - name: Test (Python 3.14)
+        timeout-minutes: 20
         uses: ./.github/actions/test-wheel
         with:
           python-version: "3.14"
 
       - name: Test (Python 3.15)
+        timeout-minutes: 20
         uses: ./.github/actions/test-wheel
         with:
           python-version: "3.15"

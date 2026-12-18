@@ -12,9 +12,9 @@ DATA = pathlib.Path(__file__).parent / "data"
 
 
 def _mac(monkeypatch, version="27.3", machine="arm64", sdk=True, litert="2.5.0"):
-    monkeypatch.setattr(_coreai.sys, "platform", "darwin")
-    monkeypatch.setattr(_coreai.platform, "machine", lambda: machine)
-    monkeypatch.setattr(_coreai.platform, "mac_ver", lambda: (version, ("", "", ""), machine))
+    # only _coreai's view of the system: replacing sys.platform itself would make LiteRT load the
+    # wrong libraries when a test imports it first (on Windows the test run then hung)
+    monkeypatch.setattr(_coreai, "_system", lambda: ("darwin", machine, version))
     monkeypatch.setattr(_coreai, "_sdk_dispatch_dir", lambda: pathlib.Path("/sdk/vendors/apple_coreai/dispatch") if sdk else None)
     monkeypatch.setattr(_litert, "litert_version", lambda: tuple(int(part) for part in litert.split(".")))
 

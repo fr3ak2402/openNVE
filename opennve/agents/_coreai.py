@@ -37,11 +37,18 @@ class CoreAiError(RuntimeError):
     """The Neural Engine cannot run a model (not available here, or Core AI cannot compile it)."""
 
 
+def _system() -> tuple[str, str, str]:
+    """(sys.platform, machine, macOS version or ""): one place to read the system, so that tests
+    can simulate a Mac by replacing this function (never sys.platform itself: LiteRT chooses its
+    libraries by sys.platform when it is imported)."""
+    return sys.platform, platform.machine(), platform.mac_ver()[0] if sys.platform == "darwin" else ""
+
+
 def macos_major() -> typing.Optional[int]:
     """The major macOS version (27), None elsewhere."""
-    if sys.platform != "darwin":
+    system, _, version = _system()
+    if system != "darwin":
         return None
-    version = platform.mac_ver()[0]
     try:
         return int(version.split(".")[0])
     except ValueError:
@@ -49,7 +56,8 @@ def macos_major() -> typing.Optional[int]:
 
 
 def is_apple_silicon() -> bool:
-    return sys.platform == "darwin" and platform.machine() == "arm64"
+    system, machine, _ = _system()
+    return system == "darwin" and machine == "arm64"
 
 
 def _sdk_dispatch_dir() -> typing.Optional[pathlib.Path]:
