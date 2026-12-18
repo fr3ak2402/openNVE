@@ -8,7 +8,16 @@ A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU /
 more threads and larger batches by default, so workflows run differently than with 1.x without a
 change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
 for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
-steps.
+steps, the tile threshold analysis.
+
+### Tile thresholds
+
+- `opennve tile-thresholds workflows.json` (`opennve.analyze_tile_thresholds()`): how a higher
+  tile threshold (`"min_events"`) would save model work and what it would lose. Runs the workflow
+  once up to its agent, notes every tile's event count and what the agent found, and computes for
+  each threshold the tiles left (the model's work), the selected tiles and target pixels lost, the
+  blocks the `require` step would drop and the windows left without tiles, with suggestions (the
+  highest threshold that loses nothing, no block, or at most 1 % of the detections).
 
 ### Apple Neural Engine
 
