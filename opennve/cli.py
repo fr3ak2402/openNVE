@@ -254,6 +254,20 @@ def _benchmark_workflow(args) -> int:
     return 0
 
 
+def _tile_thresholds(args) -> int:
+    from .workflows import analyze_tile_thresholds, tile_thresholds_report
+
+    try:
+        report = analyze_tile_thresholds(args.workflows, args.workflow, recording=args.recording,
+                                         thresholds=args.thresholds, blocks=args.blocks, cpus=args.cpus,
+                                         output=args.output, say=(lambda line: None) if args.json else print)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, default=str) if args.json else "\n" + tile_thresholds_report(report))
+    return 0
+
+
 def _benchmark(args) -> int:
     from .agents import benchmark_agent, benchmark_report, load_agent_config
     from .frames import load_frame_config
@@ -783,6 +797,21 @@ def main(argv=None) -> int:
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_benchmark_workflow)
+
+    command = commands.add_parser(
+        "tile-thresholds", help="how a higher tile threshold (min_events) would save model work and what it would lose",
+        epilog="example: opennve tile-thresholds config/workflows.json --workflow insects --recording data/val.h5",
+    )
+    command.add_argument("workflows", help="workflow configuration file (workflows.json)")
+    command.add_argument("--workflow", help="workflow name (default: the default workflow)")
+    command.add_argument("--recording", help="recording instead of the path of the first step")
+    command.add_argument("--thresholds", type=_batch_sizes, metavar="N[,N...]",
+                         help="min_events values to compare (default: 1 to the event counts that occur)")
+    command.add_argument("--blocks", type=int, help="only the first blocks of the source")
+    command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
+    command.add_argument("--output", default="output", help="folder for the results (default output)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_tile_thresholds)
 
     command = commands.add_parser(
         "quantize", help="int8 TensorFlow Lite model of an agent, calibrated with recordings (training data)",

@@ -140,8 +140,10 @@ from .evaluation import EvaluationReport, evaluate_events, read_predictions
 # workflows
 from .workflows import (
     Step,
+    analyze_tile_thresholds,
     benchmark_workflow,
     benchmark_workflow_report,
+    tile_thresholds_report,
     WorkItem,
     Workflow,
     WorkflowConfig,
@@ -252,6 +254,8 @@ __all__ = [
     "benchmark_agent",
     "benchmark_report",
     "benchmark_workflow",
+    "analyze_tile_thresholds",
+    "tile_thresholds_report",
     "evaluate_events",
     "UsageMonitor",
     "usage_text",
