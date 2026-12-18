@@ -26,6 +26,9 @@ jobs:
   wheels:
     name: Wheels ${{ matrix.os }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    # a hanging step ends the job instead of blocking the run (timeout-minutes of a step that
+    # uses the test-wheel action has no effect)
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -69,13 +72,11 @@ jobs:
           ls dist
 
       - name: Test (Python 3.14)
-        timeout-minutes: 20
         uses: ./.github/actions/test-wheel
         with:
           python-version: "3.14"
 
       - name: Test (Python 3.15)
-        timeout-minutes: 20
         uses: ./.github/actions/test-wheel
         with:
           python-version: "3.15"
