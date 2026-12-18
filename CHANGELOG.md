@@ -2,7 +2,85 @@
 
 All notable changes to openNVE. Versions follow [semantic versioning](https://semver.org/).
 
-## [1.3.0] - unreleased
+## [2.0.0] - unreleased
+
+A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU / NPU agents get
+more threads and larger batches by default, so workflows run differently than with 1.x without a
+change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
+for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
+steps.
+
+### Apple Neural Engine
+
+- Agents with `"device": "npu"` run on the Neural Engine of a Mac with Apple silicon and macOS
+  27, through LiteRT 2.5 and Apple's Core AI (`pip install "opennve[npu-apple]"`). Core AI runs
+  only models compiled for it, so openNVE compiles every model when the agent loads (float16,
+  `opennve.agents._coreai`), keeps it in `~/.cache/opennve/coreai`, accepts it only if every
+  operator runs in Core AI (except the conversion of the outputs to float32) and compares the
+  results with the CPU once. `opennve system` and the benchmarks show the Neural Engine and why it
+  is not available (macOS older than 27, runtime not installed); GPU and Neural Engine agents get
+  8 inputs per call by default.
+- Benchmark setting `gpu+npu`: the GPU and the Neural Engine take windows at the same time.
+
+### Dependencies
+
+- LiteRT 2.5 or newer (`ai-edge-litert>=2.5`): its GPU / NPU path releases Python's interpreter
+  lock while it computes, so the other threads of a workflow (frames, decoding, further agent
+  threads) keep working meanwhile; 2.4 held it, and on a Mac Studio M4 Max a GPU workflow
+  reached only half of what the model alone could do. `opennve.agents._litert.releases_interpreter_lock()`
+  tells which applies; the benchmark note about the lock appears only with 2.4.
+- More GPU / NPU threads by default with LiteRT 2.5: one agent thread per 4 cores, 2 to 4 (16
+  cores: 4), because the threads now prepare and decode windows while the GPU computes. On a Mac
+  Studio M4 Max (U-Net, 80 x 80 tiles, batch size 64) a workflow took 19.9 s with 4 threads
+  against 27.7 s with 2, 89 % of what the model alone does on the GPU. LiteRT 2.4 and other
+  accelerator backends (Hailo, ...) keep 2; `"accelerator_threads"` on the agent step overrides it.
+- Tested with the latest versions of all dependencies (numpy 2.5, OpenCV 5.1, h5py 3.16,
+  flatbuffers 26, pandas 3.1, PyTables 3.11, hdf5plugin 7.1, psutil 7.2, pytest 9.2).
+
+### Rain detection
+
+- Workflow step `rain`: recognizes rain in the events without a trained model
+  (`opennve.events.rain`): many similar streaks everywhere with one common direction (gradients,
+  structure tensor; vertical or slanted in the wind) that move together along it (alignment,
+  angle, streaks, similarity, motion; also rate, coverage, verticality, fall) and drops rainy
+  blocks, so nothing after it runs while it rains; the blocks are collected into periods of a
+  second (`period_ms`), so short blocks (40 ms) work too; thresholds per feature, hysteresis over periods,
+  one state for all cameras or per camera (`RainMonitor`); the log says when rain starts and stops, the statistics
+  count the dropped blocks.
+- `opennve rain`: the rain features of recordings per block, and thresholds suggested from
+  recordings with and without rain (`--rain`, `--dry`).
+
+### Profiling
+
+- `opennve benchmark-workflow --profile` (`benchmark_workflow(profile=True)`): where each step
+  spends its time. A sampling profiler (`opennve.profiler.SamplingProfiler`, every 5 ms, all
+  workflow threads; cProfile can profile only one thread at a time) gives per step the busy share
+  and the functions that ran (self) and that were on the stack (total).
+- Every benchmark-workflow run writes `report.txt`: the whole report as text, with the time per
+  step of each setting and the profiles, to send when asking for help with the speed.
+- `opennve benchmark-workflow --batch-size 8,32,64,128` (`benchmark_workflow(batch_sizes=[...])`):
+  each setting runs once per batch size of the agents (`gpu b32`, ...), to find the best one.
+- Agent step `"accelerator_threads": n`: threads per GPU / NPU (default 2), also for several
+  devices. `opennve benchmark-workflow --accelerator-threads 2,3,4` tries several values
+  (`gpu t3`, ...).
+- With `--batch-size`, "Model alone" measures the model with every batch size of the runs (a
+  multiple of the batch size as inputs, without padding): the ceiling of each run.
+
+### Faster segmentation agents
+
+- The pre- and post-processing of segmentation agents works on the whole batch at once: the tiles
+  of a frame are stacked once and converted together, and the class map, counts, class and score
+  of every tile come from operations over the batch (one comparison per class instead of
+  `argmax` / `any` over the short class axis, no numpy calls per tile). About 2.6x faster in a
+  test with 104 tiles of 80 x 80 pixels and 3 classes (18.0 to 6.9 ms per frame without the
+  network), with the same results (`tests/test_agent_speed.py` compares them with the previous
+  implementation).
+- Less padding: models compiled for a batch size of 16 or more (GPU, NPU, CPU with a static
+  batch) are also compiled for a quarter of it, which runs the rest of a frame. With batch size
+  128 and 261 tiles, 288 (2 x 128 + 1 x 32) instead of 384 inputs are computed.
+- Fewer copies: the tiles of a frame are one array already, used as the batch without stacking
+  them again; the outputs of the chunks are written into one array instead of concatenated, and
+  backends that split a batch themselves get it whole.
 
 ### Models for Hailo and Kria: `opennve compile`
 

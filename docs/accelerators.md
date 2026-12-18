@@ -1,13 +1,13 @@
 # GPU and NPU
 
 Agents with TensorFlow Lite models (`.tflite`) can run on the GPU or an NPU instead of the CPU.
-openNVE uses the CompiledModel API of [LiteRT](https://ai.google.dev/edge/litert) 2.4 (installed
+openNVE uses the CompiledModel API of [LiteRT](https://ai.google.dev/edge/litert) 2.5 (installed
 with openNVE):
 
 | Device | Windows | Linux | macOS |
 |---|---|---|---|
 | `gpu` | WebGPU (Direct3D 12): NVIDIA, AMD, Intel | WebGPU (Vulkan): NVIDIA, AMD, Intel, Raspberry Pi 5 (V3D), Mali | Metal (Apple silicon) |
-| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | – (the Apple Neural Engine is not supported by LiteRT) |
+| `npu` | Intel Core Ultra (AI Boost, extra `npu-intel`) | x64: Intel Core Ultra (extra `npu-intel`); ARM64: Qualcomm (Hexagon, extra `npu-qualcomm`) | Apple Neural Engine (Core AI, macOS 27, extra `npu-apple`, see [below](#apple-neural-engine)) |
 | `delegate` | TensorFlow Lite delegate libraries, for instance the Coral Edge TPU (`libedgetpu`) | | |
 
 Hailo accelerators (Hailo-8, Hailo-8L, Hailo-10H, Hailo-15; Raspberry Pi AI Kit, AI HAT+,
@@ -41,7 +41,7 @@ In `agents.json`:
 |---|---|---|
 | `device` | `null` (CPU) | `cpu`, `gpu`, `npu` or `auto` (the NPU, else the GPU, else the CPU — only devices the operating system reports are tried), or a list such as `["gpu", "cpu"]` (several devices at the same time, see below) |
 | `fallback` | `true` | If the device is not available or cannot run the model: `true` runs it on the CPU (with a message), `false` stops with an error |
-| `batch_size` | GPU 8, NPU 1 | Inputs per call. The model is compiled for this batch size; larger batches use the GPU better |
+| `batch_size` | GPU 8, NPU 1 | Inputs per call. The model is compiled for this batch size; larger batches use the GPU better. From 16 on, the model is also compiled for a quarter of it, for the rest of a frame (261 tiles with 32: 8 x 32 + 1 x 8 instead of 9 x 32, of which 27 only padding). Find the best value with `opennve benchmark-workflow --batch-size 8,32,64,128` |
 | `gpu_precision` | `"fp16"` | `fp16` (faster) or `fp32` (the same results as the CPU) |
 | `delegate` | `null` | TensorFlow Lite delegate: `"libedgetpu.so.1"` or `{"library": "...", "options": {"device": "usb"}}` |
 | `threads` | `"auto"` | CPU threads for operations that run on the CPU |
@@ -164,11 +164,12 @@ cpu+gpu: at the same time, 31 % on cpu, 69 % on gpu
 cpu+gpu: together: LiteRT holds Python's interpreter lock while the GPU / NPU computes, so the other devices wait meanwhile (as in a workflow with a device list)
 ```
 
-The combination is only faster if it beats the best single device. LiteRT's CompiledModel (2.4)
-keeps Python's interpreter lock while the GPU or NPU computes, so a CPU worker waits in the
-meantime (in the example the "GPU" also used the same two CPU cores). TensorFlow and PyTorch
-models release the lock. With one worker per device, as here, `.tflite` models rarely gain; a
-whole workflow can (see below).
+The combination is only faster if it beats the best single device. LiteRT's CompiledModel 2.4
+kept Python's interpreter lock while the GPU or NPU computed, so a CPU worker waited in the
+meantime (the example above ran with 2.4; in it the "GPU" also used the same two CPU cores).
+LiteRT 2.5, which openNVE requires, releases the lock: the other threads of a workflow (frames,
+decoding the results, CPU workers) keep working while the GPU computes. TensorFlow and PyTorch
+models release the lock too.
 
 The CPU column is one agent with all its threads; in a workflow, `"threads": "auto"` runs one
 agent per core in parallel, so compare the GPU with *ms/input of the CPU ÷ cores* as well.
@@ -242,8 +243,13 @@ In Python: `report = opennve.benchmark_workflow("config/workflows.json", "insect
   and the CPU the rest (`device` `"gpu+cpu"`).
 - **NPU:** used only if it runs the whole model. NPUs are usually fastest with int8 models
   (see [Neural networks](networks.md), `to_tflite(..., "int8")`).
-- **Threads:** an agent step with GPU / NPU agents uses 2 threads with `"threads": "auto"` (one
-  model each), so preparing and decoding the tiles overlaps with the inference.
+- **Threads:** an agent step with GPU / NPU agents uses several threads with `"threads": "auto"`
+  (one model each), so preparing and decoding the tiles overlaps with the inference: with LiteRT
+  2.5 one per 4 cores, 2 to 4 (16 cores: 4; on a Mac Studio M4 Max 19.9 s against 27.7 s with
+  2), with LiteRT 2.4 and other accelerator backends 2. Another number per accelerator:
+  `"accelerator_threads": 3` on the agent step (`{"type": "agent", "agent": "insects",
+  "accelerator_threads": 3}`), also for several devices. Which value is fastest depends on the model
+  and the GPU: `opennve benchmark-workflow ... --accelerator-threads 2,3,4`.
 
 ## NPU runtimes
 
@@ -254,10 +260,50 @@ The NPU needs the runtime of its vendor, installed as an extra:
 pip install "opennve[npu-intel]" --extra-index-url https://storage.openvinotoolkit.org/simple/wheels/nightly
 # Qualcomm (Hexagon NPU, Linux ARM64)
 pip install "opennve[npu-qualcomm]"
+# Apple Neural Engine (macOS 27 on Apple silicon), see Apple Neural Engine above
+pip install "opennve[npu-apple]"
 ```
 
 and the NPU driver of the operating system (Windows: device manager → *Neural processors*;
 Linux: Intel `intel_vpu` / `/dev/accel`).
+
+## Apple Neural Engine
+
+Every Mac with Apple silicon has a Neural Engine. Since macOS 27, LiteRT 2.5 runs models on it
+through Apple's **Core AI**:
+
+```bash
+pip install "opennve[npu-apple]"     # LiteRT's Core AI runtime and Apple's coreai-core
+opennve system                        # NPU Apple Neural Engine (Core AI)
+```
+
+```json
+{"name": "insects", "model": "../models/unet.tflite", "frame": "tiles80", "device": "npu", "batch_size": 64}
+```
+
+- **Compiled ahead of time, automatically.** Core AI runs only models compiled for it; LiteRT
+  has no compiler for it at load time, and a plain `.tflite` would silently run on the CPU. So
+  openNVE compiles the model (made static for its batch size) with LiteRT's Core AI compiler
+  when the agent loads, in float16 (the Neural Engine computes in float16, int8 is not needed;
+  `"gpu_precision": "fp32"` keeps float32, then Core AI prefers the GPU), and keeps the result in
+  `~/.cache/opennve/coreai`, so the next load takes a moment only. Core AI specializes the
+  compiled model for the chip on its first load and keeps that in the same folder.
+- **Everything on the Neural Engine, or nothing.** With `"device": "npu"` every operator must
+  compile for Core AI (only the conversion of the float16 outputs to float32 runs on the CPU,
+  because the Neural Engine cannot write float32); otherwise the agent falls back as usual and
+  the log names the operators. `"device": ["npu", "cpu"]` accepts models that run partly on the
+  CPU.
+- **Results.** As on the GPU, openNVE compares the results of a test input with the CPU once.
+- **GPU and Neural Engine together:** `"device": ["gpu", "npu"]` lets both take windows; the
+  workflow benchmark tries it as the setting `gpu+npu`:
+  `opennve benchmark-workflow workflows.json --settings gpu,npu,gpu+npu --batch-size 32,64`.
+- **Installing fails with `CERTIFICATE_VERIFY_FAILED`:** the package downloads LiteRT's Core AI
+  library while it installs, and Python from python.org has no root certificates on macOS. Run
+  `"/Applications/Python 3.14/Install Certificates.command"` once, or install with certifi's
+  certificates: `pip install certifi` and then
+  `SSL_CERT_FILE="$(python -m certifi)" pip install --no-cache-dir "opennve[npu-apple]"`.
+- Needs macOS 27 or newer; on macOS 26 and older `opennve system` says so and agents with
+  `"device": "npu"` fall back.
 
 ## Hailo
 

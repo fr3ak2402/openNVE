@@ -191,9 +191,10 @@ def _system(args) -> int:
     if litert.get("version"):
         parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
         for npu in litert.get("npu", []):
-            parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" (needs pip install {npu['install']})"))
+            parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else
+                                                 f" ({npu.get('reason') or 'needs pip install ' + npu['install']})"))
         if not litert.get("compiled_model"):
-            parts = ["CPU only (GPU / NPU need ai-edge-litert 2.4 or newer)"]
+            parts = ["CPU only (GPU / NPU need ai-edge-litert 2.5 or newer)"]
         print(f"  LiteRT {litert['version']:<15}{', '.join(parts)}")
     else:
         print("  LiteRT                not installed")
@@ -224,6 +225,16 @@ def _system(args) -> int:
     return 0
 
 
+def _batch_sizes(text: str) -> list[int]:
+    try:
+        values = [int(item) for item in text.split(",") if item.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be integers, comma separated: {text}")
+    if not values or any(value <= 0 for value in values):
+        raise argparse.ArgumentTypeError(f"must be positive integers: {text}")
+    return values
+
+
 def _benchmark_workflow(args) -> int:
     from .workflows import benchmark_workflow
 
@@ -232,6 +243,8 @@ def _benchmark_workflow(args) -> int:
         report = benchmark_workflow(args.workflows, args.workflow, settings=settings, recording=args.recording,
                                     precision=args.precision, cpus=args.cpus, blocks=10 if args.quick else None,
                                     model=not args.skip_model, output=args.output, usage=args.usage,
+                                    batch_sizes=args.batch_size, accelerator_threads=args.accelerator_threads,
+                                    profile=args.profile,
                                     say=(lambda line: None) if args.json else print)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -311,6 +324,74 @@ def _quantize(args) -> int:
             model = str(output)
         print(f"\nagent with the quantized model: \"model\": \"{pathlib.Path(model).as_posix()}\" "
               f"(opennve benchmark compares it on CPU / GPU / NPU)")
+    return 0
+
+
+def _rain(args) -> int:
+    import glob
+
+    from .events.rain import FEATURES, RainConfig, analyze_recordings, suggest_thresholds, summarize
+
+    def expand(patterns):
+        paths = []
+        for pattern in patterns or []:
+            matches = sorted(glob.glob(pattern, recursive=True))
+            paths.extend(matches or [pattern])
+        return paths
+
+    groups = {"recordings": expand(args.recordings), "rain": expand(args.rain), "dry": expand(args.dry)}
+    missing = [path for paths in groups.values() for path in paths if not os.path.exists(path)]
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not any(groups.values()):
+        print("opennve rain needs recordings (or --rain and --dry)", file=sys.stderr)
+        return 2
+    names = [f"min_{feature}" for feature in FEATURES] + ["max_angle"]
+    settings = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
+    settings.update({name: None for name in (args.off or [])})
+    config = RainConfig.from_dict({**settings, "cell": args.cell, "slice_ms": args.slice_ms})
+    progress = None if args.json else (lambda message: print(message, flush=True))
+    rows = {name: analyze_recordings(paths, args.block_ms, config, args.max_blocks, progress)
+            for name, paths in groups.items() if paths}
+    result: dict = {"thresholds": config.thresholds(), "block_ms": args.block_ms,
+                    "summary": {name: summarize(values) for name, values in rows.items()}}
+    if rows.get("rain") and rows.get("dry"):
+        result["suggested"] = suggest_thresholds(rows["rain"], rows["dry"])
+    if args.csv:
+        import csv
+
+        with open(args.csv, "w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["group", "file", "start_s", "events", *FEATURES, "angle", "rainy", "raining"])
+            for name, values in rows.items():
+                for row in values:
+                    writer.writerow([name, row["file"], f"{row['start_s']:.3f}", row["events"],
+                                     *(f"{row[feature]:.4f}" for feature in FEATURES + ("angle",)), int(row["rainy"]),
+                                     int(row["raining"])])
+    if args.json:
+        print(json.dumps(result, indent=4))
+        return 0
+    titles = {"recordings": "recordings", "rain": "with rain (--rain)", "dry": "without rain (--dry)"}
+    thresholds = ", ".join(f"|angle| <= {value:g}" if name == "angle" else f"{name} >= {value:g}"
+                           for name, value in config.thresholds().items() if value is not None)
+    print(f"\nthresholds: {thresholds or 'none'}; blocks of {args.block_ms:g} ms")
+    for name, summary in result["summary"].items():
+        print(f"\n{titles[name]}: {summary['blocks']} blocks, {summary['rainy']} rainy, "
+              f"{summary['raining']} dropped (with hysteresis)")
+        print(f"  {'feature':<12} {'5 %':>9} {'median':>9} {'95 %':>9}")
+        for feature in FEATURES + ("angle",):
+            low, median, high = summary[feature]
+            print(f"  {feature:<12} {low:>9.3f} {median:>9.3f} {high:>9.3f}")
+    if "suggested" in result:
+        print("\nsuggested thresholds (between the 95 % of the dry and the 5 % of the rainy blocks):")
+        step = {}
+        for feature, values in result["suggested"].items():
+            mark = "" if values["separates"] else "  (overlaps: not a good feature here)"
+            print(f"  min_{feature:<12} {values['threshold']:>9.3f}   rain above {values['rain_above'] * 100:5.1f} %, "
+                  f"dry below {values['dry_below'] * 100:5.1f} %{mark}")
+            step[f"min_{feature}"] = round(values["threshold"], 3) if values["separates"] else None
+        print("\nstep: " + json.dumps({"type": "rain", **step}))
     return 0
 
 
@@ -690,6 +771,15 @@ def main(argv=None) -> int:
     command.add_argument("--quick", action="store_true", help="only the first 10 blocks of the source")
     command.add_argument("--skip-model", action="store_true", help="skip the frame and model measurements")
     command.add_argument("--usage", action="store_true", help="also measure the CPU, GPU and RAM usage of each setting")
+    command.add_argument("--batch-size", type=_batch_sizes, metavar="N[,N...]",
+                         help="inputs per model call to try, for instance 8,32,64,128: each setting runs once per "
+                              "batch size (default: the batch size of the agents)")
+    command.add_argument("--accelerator-threads", type=_batch_sizes, metavar="N[,N...]",
+                         help="agent threads per GPU / NPU to try, for instance 2,3,4: each setting with an "
+                              "accelerator runs once per value (default: automatic, 2 to 4)")
+    command.add_argument("--profile", action="store_true",
+                         help="also measure where each step spends its time (functions per step, sampled every 5 ms); "
+                              "the folder gets report.txt with everything")
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_benchmark_workflow)
@@ -779,6 +869,33 @@ def main(argv=None) -> int:
     command.add_argument("--seed", type=int, default=0, help="random seed for choosing the inputs (default 0)")
     command.add_argument("--json", action="store_true", help="output the report (or --status) as JSON")
     command.set_defaults(function=_compile)
+
+    command = commands.add_parser(
+        "rain", help="rain features of recordings, and thresholds for the workflow step rain from recordings with and "
+                     "without rain",
+        description="Measures per block what the workflow step rain uses (rate, coverage, verticality, fall) and how many "
+                    "blocks the thresholds find rainy. With --rain and --dry: suggested thresholds that separate them.",
+        epilog="example: opennve rain --rain \"data/rain/*.h5\" --dry \"data/dry/*.h5\"",
+    )
+    command.add_argument("recordings", nargs="*", help="recordings to check (.h5 / .hdf5 / .raw, globs allowed)")
+    command.add_argument("--rain", nargs="+", help="recordings with rain")
+    command.add_argument("--dry", nargs="+", help="recordings without rain")
+    command.add_argument("--block-ms", type=float, default=1000.0, help="block length as in the workflow (default 1000)")
+    command.add_argument("--max-blocks", type=int, help="at most this many blocks per recording")
+    from .events.rain import FEATURES as RAIN_FEATURES, RainConfig as _RainConfig
+
+    for feature in RAIN_FEATURES:
+        default = getattr(_RainConfig, f"min_{feature}")
+        command.add_argument(f"--min-{feature}", type=float,
+                             help=f"threshold for {feature} (default {'off' if default is None else f'{default:g}'})")
+    command.add_argument("--max-angle", type=float, help="largest angle of the streaks from vertical (default 45)")
+    command.add_argument("--off", nargs="+", choices=[f"min_{feature}" for feature in RAIN_FEATURES] + ["max_angle"],
+                         help="thresholds not to use")
+    command.add_argument("--cell", type=int, default=16, help="cell size in pixels for the coverage (default 16)")
+    command.add_argument("--slice-ms", type=float, default=10.0, help="time slices (default 10)")
+    command.add_argument("--csv", help="write the features of every block to this CSV file")
+    command.add_argument("--json", action="store_true", help="output as JSON")
+    command.set_defaults(function=_rain)
 
     command = commands.add_parser(
         "transfer", help="copy trained weights into another network of the same layers and check them",

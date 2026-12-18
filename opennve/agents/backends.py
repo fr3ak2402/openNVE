@@ -36,12 +36,61 @@ class Backend:
     device: str = "cpu"
     layout: str = "nhwc"  # input layout the model expects if the agent's layout is "auto"
     device_note: typing.Optional[str] = None
+    chunks_itself = False  # True: predict takes batches of any size (in chunks of the compiled size)
 
     def predict(self, batch: np.ndarray) -> list[np.ndarray]:  # pragma: no cover - interface
         raise NotImplementedError
 
     def close(self):
         pass
+
+
+def remainder_size(batch_size: int) -> typing.Optional[int]:
+    """Batch size of the second model for the last, incomplete chunk of a batch (None: no second
+    model): a quarter of the batch size, from batch size 16 on."""
+    return max(4, batch_size // 4) if batch_size >= 16 else None
+
+
+def plan_chunks(count: int, size: int, small: typing.Optional[int] = None) -> list[tuple[int, int, bool]]:
+    """How a batch of count inputs runs on a model for size inputs per call (and an optional
+    second model for small inputs): [(start, inputs, small)]. Full chunks of size; the rest on the
+    small model if that needs fewer padded inputs than one chunk of size, else one padded chunk."""
+    chunks = [(start, size, False) for start in range(0, count - count % size, size)]
+    rest = count % size
+    if rest:
+        start = count - rest
+        if small and -(-rest // small) * small < size:
+            chunks += [(position, min(small, count - position), True) for position in range(start, count, small)]
+        else:
+            chunks.append((start, rest, False))
+    return chunks
+
+
+def run_in_chunks(batch: np.ndarray, size: int, run, small: typing.Optional[int] = None, run_small=None,
+                  pads: typing.Optional[dict] = None) -> list[np.ndarray]:
+    """Runs batch on fixed-size models in chunks (plan_chunks): run(chunk of size) and
+    run_small(chunk of small) return the outputs; incomplete chunks are padded with zeros (one
+    buffer per size, kept in pads). The outputs are written into one array each, without
+    concatenating."""
+    count = len(batch)
+    outputs: typing.Optional[list[np.ndarray]] = None
+    pads = {} if pads is None else pads
+    for start, inputs, use_small in plan_chunks(count, size, small if run_small is not None else None):
+        length = small if use_small else size
+        chunk = batch[start : start + inputs]
+        if inputs < length:
+            pad = pads.get((length, chunk.dtype.str, chunk.shape[1:]))
+            if pad is None:
+                pad = pads[(length, chunk.dtype.str, chunk.shape[1:])] = np.zeros((length,) + chunk.shape[1:], chunk.dtype)
+            pad[:inputs] = chunk
+            pad[inputs:] = 0
+            chunk = pad
+        results = (run_small if use_small else run)(chunk)
+        if outputs is None:
+            outputs = [np.empty((count,) + result.shape[1:], result.dtype) for result in results]
+        for output, result in zip(outputs, results):
+            output[start : start + inputs] = result[:inputs]
+    return outputs or []
 
 
 def _tflite_interpreter_class():
@@ -145,6 +194,19 @@ class TFLiteBackend(Backend):
         self._batch = batch_size
         self.batch_size = batch_size
         self.static = True
+        self.chunks_itself = True
+        self._pads: dict = {}
+        self._small = None  # (batch size, interpreter) for the last, incomplete chunk of a batch
+        small = remainder_size(batch_size)
+        if small:
+            try:
+                with open(os.fspath(path), "rb") as file:
+                    data = static_model(file.read(), small, valid_transpose_conv=False)
+                interpreter = Interpreter(model_content=data, num_threads=self.threads)
+                interpreter.allocate_tensors()
+                self._small = (small, interpreter)
+            except Exception:
+                self._small = None
 
     def _resize(self, batch_size: int):
         if self._batch != batch_size:
@@ -155,17 +217,19 @@ class TFLiteBackend(Backend):
             self._input = self.interpreter.get_input_details()[0]
             self._batch = batch_size
 
-    def _run(self, batch: np.ndarray) -> list[np.ndarray]:
+    def _run(self, batch: np.ndarray, interpreter=None) -> list[np.ndarray]:
+        interpreter = interpreter or self.interpreter
         dtype = np.dtype(self._input["dtype"])
         scale, zero_point = self._input.get("quantization", (0.0, 0))
         if np.issubdtype(dtype, np.integer) and scale:
             info = np.iinfo(dtype)
             batch = np.clip(np.round(batch / scale + zero_point), info.min, info.max)
-        self.interpreter.set_tensor(self._input["index"], np.ascontiguousarray(batch, dtype=dtype))
-        self.interpreter.invoke()
+        interpreter.set_tensor(interpreter.get_input_details()[0]["index"] if interpreter is not self.interpreter
+                               else self._input["index"], np.ascontiguousarray(batch, dtype=dtype))
+        interpreter.invoke()
         outputs = []
-        for detail in sorted(self.interpreter.get_output_details(), key=lambda item: item["index"]):
-            output = self.interpreter.get_tensor(detail["index"])
+        for detail in sorted(interpreter.get_output_details(), key=lambda item: item["index"]):
+            output = interpreter.get_tensor(detail["index"])
             scale, zero_point = detail.get("quantization", (0.0, 0))
             if np.issubdtype(output.dtype, np.integer) and scale:
                 output = (output.astype(np.float32) - zero_point) * scale
@@ -179,19 +243,16 @@ class TFLiteBackend(Backend):
         if self._dynamic_batch:
             self._resize(count)
             return self._run(batch)
-        # fixed batch size (often 1): run in chunks, pad the last chunk
-        size = self._batch
-        results: list[list[np.ndarray]] = []
-        for start in range(0, count, size):
-            chunk = batch[start : start + size]
-            if len(chunk) < size:
-                chunk = np.concatenate([chunk, np.zeros((size - len(chunk),) + chunk.shape[1:], chunk.dtype)])
-            outputs = self._run(chunk)
-            results.append([output[: min(size, count - start)] for output in outputs])
-        return [np.concatenate([result[index] for result in results]) for index in range(len(results[0]))]
+        # fixed batch size (often 1): run in chunks, the last one padded or on the small model
+        small = getattr(self, "_small", None)
+        if not hasattr(self, "_pads"):
+            self._pads = {}
+        return run_in_chunks(batch, self._batch, self._run, small[0] if small else None,
+                             (lambda chunk: self._run(chunk, small[1])) if small else None, self._pads)
 
     def close(self):
         self.interpreter = None
+        self._small = None
 
 
 def _import_tensorflow():
@@ -348,7 +409,7 @@ def _accelerator_present(kind: str) -> bool:
     from ..system import accelerators
     from ._litert import litert_accelerators
 
-    if kind == "npu":  # an NPU and the runtime of a vendor (the Apple Neural Engine has none)
+    if kind == "npu":  # an NPU and the runtime of its vendor (Apple: Core AI, see _coreai)
         return any(device["type"] == "npu" for device in accelerators()) and any(
             npu["sdk_installed"] for npu in litert_accelerators()["npu"]
         )
@@ -363,6 +424,8 @@ CPU_STATIC_BATCH = 8
 
 def create_tflite_backend(config: AgentConfig) -> Backend:
     """TensorFlow Lite backend for the device of the configuration (see AgentConfig.device)."""
+    import sys
+
     from ..system import is_auto, standalone_interpreter_threads
     from ._litert import AcceleratorUnavailable, CompiledModelBackend
 
@@ -384,7 +447,9 @@ def create_tflite_backend(config: AgentConfig) -> Backend:
     threads = standalone_interpreter_threads() if is_auto(config.threads) else int(config.threads)
     reasons = []
     for kind in candidates:
-        batch_size = config.batch_size or (8 if kind == "gpu" else 1)
+        # GPU and the Apple Neural Engine: 8 inputs per call; other NPUs (compiled per call size): 1
+        apple_npu = kind == "npu" and sys.platform == "darwin"
+        batch_size = config.batch_size or (8 if kind == "gpu" or apple_npu else 1)
         # first everything on the accelerator; a GPU may also share the model with the CPU (not
         # with "auto"). An NPU is only used for the whole model: with the CPU in the set, LiteRT
         # cannot tell whether the NPU runs anything at all.

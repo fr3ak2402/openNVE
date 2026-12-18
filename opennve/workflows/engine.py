@@ -639,6 +639,8 @@ class Workflow:
         lines = [f"[{self.name}] {seconds:.1f} s"]
         for step in stats["steps"]:
             dropped = f", {step['dropped']} dropped" if step["dropped"] else ""
+            if step.get("rain_blocks"):
+                dropped += f" (rain, {step['rain_periods']} period{'s' if step['rain_periods'] != 1 else ''})"
             devices = ""
             if step.get("inputs_per_device") and len(step["inputs_per_device"]) > 1:
                 devices = " (" + ", ".join(f"{name} {count} inputs" for name, count in step["inputs_per_device"].items()) + ")"

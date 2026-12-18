@@ -37,6 +37,7 @@ Open Neuromorphic Vision Engine: a Python library to find, configure and read ev
 - **Transfer trained weights** into any network with the same layers (`opennve transfer`): from `.weights.h5`, `.keras` or Keras 2 `.h5` files, for instance a functional U-Net into the opennve `UNet`. Layers are paired by name or by order and shape, the result is checked against the original, and weights that were never trained or loaded are reported.
 - **Export to TensorFlow Lite** with quantization: none, float16, dynamic, int8 (with representative data from your recordings).
 - **int8 models for the agents** (`opennve quantize`): from your recordings (HDF5, `.raw`), post-training or with quantization aware training. In quantization aware training the int8 network learns from the float network, no labels needed. Rare target classes such as insects are weighted and taken more often into the training data. The tool reports how closely the int8 model matches the original (same class, IoU of the target classes). The int8 model is about 4 × smaller and runs as LiteRT on CPU, GPU or NPU.
+- **Rain detection** (workflow step `rain`): blocks with rain are dropped before any processing; no trained model (many similar streaks with one common direction that move along it, also slanted rain), thresholds calibrated with `opennve rain --rain … --dry …`.
 - **Models for Hailo and Kria** (`opennve compile`): `.hef` for Hailo-8L, 8, 10H and 15, `.xmodel` for the DPU of the Kria KV260 / KR260, quantized with your recordings by the vendor's compiler (Hailo Dataflow Compiler, Vitis AI 3.5; on Linux x86_64) and compared with the float model.
 
 ### Workflows
@@ -112,7 +113,7 @@ Download the wheel for your platform and Python version from the [releases](http
 
 ```sh
 pip uninstall -y neuromorphic_drivers   # if a separate neuromorphic_drivers is installed
-pip install opennve-1.3.0-cp314-cp314-win_amd64.whl
+pip install opennve-2.0.0-cp314-cp314-win_amd64.whl
 ```
 
 | File name contains | Platform |
@@ -258,7 +259,7 @@ opennve workflow run examples/workflows.json                                   #
 
 ## Wheels
 
-GitHub Actions ([.github/workflows/build.yml](.github/workflows/build.yml)) builds neuromorphic_drivers from [fr3ak2402/neuromorphic-drivers](https://github.com/fr3ak2402/neuromorphic-drivers) (`NEUROMORPHIC_DRIVERS_REF`, default `main`) and embeds it into the openNVE wheels with [tools/bundle_wheel.py](tools/bundle_wheel.py): one wheel per platform (Windows x64, Linux x64/ARM64, macOS Apple Silicon/Intel) and Python version (3.14, 3.15). Each wheel is tested before upload. The wheels are artifacts of each run; for tags starting with `v` (`git tag v1.3.0 && git push --tags`) they are attached to a GitHub release.
+GitHub Actions ([.github/workflows/build.yml](.github/workflows/build.yml)) builds neuromorphic_drivers from [fr3ak2402/neuromorphic-drivers](https://github.com/fr3ak2402/neuromorphic-drivers) (`NEUROMORPHIC_DRIVERS_REF`, default `main`) and embeds it into the openNVE wheels with [tools/bundle_wheel.py](tools/bundle_wheel.py): one wheel per platform (Windows x64, Linux x64/ARM64, macOS Apple Silicon/Intel) and Python version (3.14, 3.15). Each wheel is tested before upload. The wheels are artifacts of each run; for tags starting with `v` (`git tag v2.0.0 && git push --tags`) they are attached to a GitHub release.
 
 neuromorphic_drivers is distributed under the MIT License, its license is included in the wheels (`opennve-*.dist-info/licenses/neuromorphic_drivers/LICENSE`).
 

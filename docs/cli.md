@@ -54,7 +54,7 @@ opennve recording recording.raw --json
 Shows the version, the build number and the versions of the dependencies and of the optional extras (`--json` as JSON). `opennve --version` prints only the first line.
 
 ```text
-openNVE 1.3.0 (build 324.2026)
+openNVE 2.0.0 (build 351.2026)
   build date            2026-11-20T13:43:21+00:00
   neuromorphic_drivers  0.19.2
   Python                3.14.1
@@ -128,7 +128,14 @@ model alone. See [whole workflows](accelerators.md#whole-workflows-opennve-bench
 ```sh
 opennve benchmark-workflow config/workflows.json --workflow insects --settings cpu,gpu,gpu+cpu --recording data/x.h5
 opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quick check: 10 blocks, no model measurement
+opennve benchmark-workflow config/workflows.json --settings cpu,gpu --profile   # where each step spends its time
+opennve benchmark-workflow config/workflows.json --settings gpu --batch-size 8,32,64,128   # the best batch size
+opennve benchmark-workflow config/workflows.json --settings gpu --batch-size 64 --accelerator-threads 2,3,4
 ```
+
+Every run writes `benchmark_<date>_<time>/report.txt`: the whole report as text (system, frames,
+model, the time per step of each setting and, with `--profile`, the profiles). Send this file when
+asking for help with the speed.
 
 | Option | Meaning |
 |---|---|
@@ -140,6 +147,9 @@ opennve benchmark-workflow config/workflows.json --quick --skip-model   # a quic
 | `--quick` | Only the first 10 blocks of the source |
 | `--skip-model` | Skip the frame and model measurements |
 | `--usage` | Also measure the CPU, GPU and RAM usage of each setting (one sample per second) |
+| `--profile` | Also measure where each step spends its time: the call stacks of all workflow threads are sampled every 5 ms; per step the busy share (against waiting for items) and the functions that ran (*self*) and that were on the stack (*total*). Time in C code (the model, numpy, OpenCV) counts for the Python function that called it. Per setting in `profile.txt`, all in `report.txt` |
+| `--batch-size` | Inputs per model call to try, comma separated, for instance `8,32,64,128`: each setting runs once per batch size (`gpu b32`, ...; `batch_size` of the agents, default: as configured). On a GPU, larger batches mean fewer calls per frame; the best value depends on the model and the GPU |
+| `--accelerator-threads` | Agent threads per GPU / NPU to try, comma separated, for instance `2,3,4`: each setting with an accelerator runs once per value (`gpu t3`, ...; `accelerator_threads` of the agent step, default automatic: 2 to 4 with LiteRT 2.5, see [GPU and NPU](accelerators.md)); the `cpu` setting runs once. More threads prepare the next windows while the accelerator computes |
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
@@ -164,6 +174,21 @@ See [Models for Hailo and Kria](networks.md#models-for-hailo-and-kria-opennve-co
 ```sh
 opennve compile --status
 opennve compile config/agents.json --agent prototyp --target hailo8l --data "data/train/*.h5" --frames config/frames.json --compiler-python ~/hailo-dfc/bin/python
+```
+
+## `opennve rain [<recording> ...] [--rain ...] [--dry ...]`
+
+Rain features of recordings per block (rate, coverage, alignment, angle, streaks, similarity,
+motion, verticality, fall), as the workflow step
+[rain](workflows.md#processing) measures them, and how many blocks the thresholds find rainy (with
+and without hysteresis). With recordings with (`--rain`) and without rain (`--dry`): suggested
+thresholds that separate them, and the step to copy. `--min-<feature>` (for instance
+`--min-motion 0.5`) and `--max-angle` try other thresholds, `--off min_rate` switches one off,
+`--csv` writes the features of every block.
+
+```sh
+opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000
+opennve rain data/2026-12-05.h5 --min-motion 0.5 --csv rain.csv
 ```
 
 ## `opennve network <model>`

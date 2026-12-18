@@ -9,18 +9,26 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      neuromorphic_drivers_ref:
+        description: "branch, tag or commit of fr3ak2402/neuromorphic-drivers to embed (default: main)"
+        required: false
+        default: main
 
 permissions:
   contents: write
 
 env:
   # neuromorphic_drivers version that is embedded (branch, tag or commit of fr3ak2402/neuromorphic-drivers)
-  NEUROMORPHIC_DRIVERS_REF: main
+  NEUROMORPHIC_DRIVERS_REF: ${{ inputs.neuromorphic_drivers_ref || 'main' }}
 
 jobs:
   wheels:
     name: Wheels ${{ matrix.os }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    # a hanging step ends the job instead of blocking the run (timeout-minutes of a step that
+    # uses the test-wheel action has no effect)
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

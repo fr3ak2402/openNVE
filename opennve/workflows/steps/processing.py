@@ -1,12 +1,15 @@
-"""Processing steps: windows, frames, tiles, agent, require, label_events, log, callback."""
+"""Processing steps: windows, frames, tiles, agent, require, rain, label_events, log, callback."""
 
 from __future__ import annotations
+
+import dataclasses
 
 import math
 import threading
 
 import numpy as np
 
+from ...events.rain import RainConfig
 from ...events.window import EventWindow
 from ...system import MAX_AUTO_AGENT_THREADS, is_auto
 from .base import Step, _positive_number, register_step
@@ -181,16 +184,42 @@ class AgentStep(Step):
     interpreter thread each (several interpreters in parallel are faster than one with several
     threads). With a fixed number of step threads, agents with "threads": "auto" share the cores:
     interpreter threads = cores / step threads. TensorFlow models run in one thread (TensorFlow
-    uses all cores itself). GPU / NPU agents (and accelerator plugins like Hailo) get 2 threads.
+    uses all cores itself). GPU / NPU agents (and accelerator plugins like Hailo) get
+    accelerator_threads threads: while one thread waits for the accelerator, the others prepare
+    and decode their windows on the CPU. Default: 2; LiteRT agents with LiteRT 2.5 or newer one
+    per 4 cores, 2 to 4 (see default_accelerator_threads).
 
-    Several devices ("device": ["gpu", "cpu"]): 2 threads per accelerator, the other cores run
+    Several devices ("device": ["gpu", "cpu"]): accelerator_threads per accelerator, the other cores run
     the model on the CPU (one thread each); every thread takes the next window when it is free,
     so fast devices get more work. The statistics show how many inputs each device ran.
     """
 
-    PARAMETERS = {"agent": None, "frame": None}
+    PARAMETERS = {"agent": None, "frame": None, "accelerator_threads": None}
     DEFAULT_THREADS = "auto"
     HEAVY = True
+    ACCELERATOR_THREADS = 2  # threads per GPU / NPU without "accelerator_threads" ...
+    LITERT_ACCELERATOR_THREADS = 4  # ... at most for LiteRT agents with LiteRT 2.5 or newer
+
+    def _per_accelerator(self, cpus: int) -> int:
+        value = self.params.get("accelerator_threads")
+        return self.default_accelerator_threads(cpus) if value is None else int(value)
+
+    def default_accelerator_threads(self, cpus: int) -> int:
+        """Threads per GPU / NPU without "accelerator_threads". LiteRT agents with LiteRT 2.5 or
+        newer, which releases Python's interpreter lock while it computes: one thread per 4 cores,
+        2 to 4 (16 cores: 4), so that several threads prepare and decode windows while the GPU
+        computes (Mac Studio M4 Max: 27.7 s with 2 threads, 19.9 s with 4). Otherwise 2 (LiteRT
+        2.4 held the lock and more threads made it slower; other accelerator backends, for
+        instance Hailo)."""
+        accelerated = [config for config in self._tflite() if self._accelerated(config) or self._devices(config)]
+        if not accelerated or any(config.resolved_backend != "tflite" or config.delegate is not None
+                                  for config in accelerated):
+            return self.ACCELERATOR_THREADS
+        from ...agents._litert import releases_interpreter_lock
+
+        if not releases_interpreter_lock():
+            return self.ACCELERATOR_THREADS
+        return max(self.ACCELERATOR_THREADS, min(self.LITERT_ACCELERATOR_THREADS, int(cpus) // 4))
 
     def _tflite(self):
         """Agents whose threads the step plans: backends registered with threads="planned"
@@ -207,11 +236,11 @@ class AgentStep(Step):
         return [config for config in self._tflite() if len(self._devices(config)) > 1 and config.delegate is None]
 
     @staticmethod
-    def _mixed_threads(devices: list, cpus: int) -> tuple[int, int]:
-        """(accelerator threads, CPU threads) for a device list: 2 per accelerator, one core per
-        accelerator to feed it, the other cores for CPU threads."""
+    def _mixed_threads(devices: list, cpus: int, per_accelerator: int = ACCELERATOR_THREADS) -> tuple[int, int]:
+        """(accelerator threads, CPU threads) for a device list: per_accelerator threads per
+        accelerator, one core per accelerator to feed it, the other cores for CPU threads."""
         accelerators = [device for device in devices if device != "cpu"]
-        accelerator_threads = 2 * len(accelerators)
+        accelerator_threads = per_accelerator * len(accelerators)
         cpu_threads = 0
         if "cpu" in devices:
             cpu_threads = max(1, min(cpus - len(accelerators), MAX_AUTO_AGENT_THREADS))
@@ -240,11 +269,11 @@ class AgentStep(Step):
             return 1
         mixed = self._mixed()
         if mixed:
-            return max(sum(self._mixed_threads(self._devices(config), cpus)) for config in mixed)
+            return max(sum(self._mixed_threads(self._devices(config), cpus, self._per_accelerator(cpus))) for config in mixed)
         if all(self._accelerated(config) for config in tflite):
-            # GPU / NPU: one model per thread on the same accelerator; two threads overlap the
-            # preparation and decoding (CPU) with the inference
-            return max(1, min(cpus, 2))
+            # GPU / NPU: one model per thread on the same accelerator; several threads overlap
+            # the preparation and decoding (CPU) with the inference
+            return max(1, min(cpus, self._per_accelerator(cpus)))
         fixed = [config.threads for config in tflite if not is_auto(config.threads)]
         if fixed:
             return max(1, cpus // max(fixed))
@@ -266,7 +295,7 @@ class AgentStep(Step):
             for config in mixed:
                 devices = self._devices(config)
                 accelerators = [device for device in devices if device != "cpu"]
-                accelerator_threads, _ = self._mixed_threads(devices, cpus)
+                accelerator_threads, _ = self._mixed_threads(devices, cpus, self._per_accelerator(cpus))
                 if "cpu" in devices:  # at least one CPU thread
                     accelerator_threads = min(accelerator_threads, max(0, threads - 1))
                 else:
@@ -299,6 +328,9 @@ class AgentStep(Step):
         agents = self.params["agent"]
         if agents is None:
             raise ValueError("step agent: agent is required")
+        threads = self.params.get("accelerator_threads")
+        if threads is not None and (isinstance(threads, bool) or not isinstance(threads, int) or threads < 1):
+            raise ValueError("step agent: accelerator_threads must be an integer >= 1")
         self.configs = [self.context.agent_config(value) for value in (agents if isinstance(agents, list) else [agents])]
 
     _reported: set = set()
@@ -496,3 +528,62 @@ class CallbackStep(Step):
     def process(self, item):
         result = self.params["function"](item)
         return item if result is True else (None if result is False else result)
+
+
+@register_step("rain")
+class RainStep(Step):
+    """Recognizes rain in the events of each block and drops rainy blocks (no further processing).
+
+    Without a trained model (opennve.events.rain): rain is many similar streaks everywhere in the
+    image, with one common direction (vertical or slanted), that move together along it. A period
+    is rainy if every threshold that is set is reached: min_rate (events per ms and megapixel),
+    min_coverage (share of the image with structured activity), min_alignment (0 .. 1, one common
+    direction), min_streaks (similar streaks per slice and megapixel), min_similarity (share of
+    the objects that are similar streaks), min_motion (-1 .. 1, motion along the streaks towards
+    their lower end), max_angle (largest angle of the streaks from vertical), min_verticality and
+    min_fall (vertical rain only, off by default); null switches a threshold off. The features need about a second of events, so the
+    blocks of each camera are collected into periods of period_ms (default 1000; blocks of at
+    least that length are judged on their own) and every full period is judged; the state holds
+    until the next one. on_windows rainy periods in a row switch rain on, off_windows dry periods
+    switch it off (hysteresis). scope: "all" (rain on one camera stops all cameras) or "camera"
+    (each camera on its own). Put the step right after the source; calibrate the thresholds with
+    opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the last features in
+    item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
+    """
+
+    PARAMETERS = {
+        **{field.name: field.default for field in dataclasses.fields(RainConfig)},
+        "scope": "all",
+    }
+    MAX_THREADS = 1  # the rain state goes from block to block
+    ORDERED = True
+
+    def validate(self):
+        from ...events.rain import RainConfig, RainMonitor
+
+        if self.params["scope"] not in ("all", "camera"):
+            raise ValueError("step rain: scope must be all or camera")
+        settings = {key: value for key, value in self.params.items() if key != "scope"}
+        self.config = RainConfig.from_dict(settings)
+        self.monitor = RainMonitor(self.config, self.params["scope"])
+        self.rain_blocks = 0
+        self.periods = 0
+
+    def statistics_details(self):
+        return {"rain_blocks": self.rain_blocks, "rain_periods": self.periods}
+
+    def process(self, item):
+        raining = self.monitor.add(item.camera, item.block)
+        if self.monitor.changed is not None:
+            now, start_t, features = self.monitor.changed
+            self.periods += now
+            where = "" if self.params["scope"] == "all" else f" ({item.camera})"
+            values = ", ".join(f"{name} {features[name]:.2f}" for name in ("rate", "coverage", "verticality", "fall"))
+            self.context.log(f"[{self.context.workflow}] rain {'started' if now else 'stopped'}{where} at "
+                             f"{item.end_t / 1e6:.1f} s: {values}")
+        if raining:
+            self.rain_blocks += 1
+            return None
+        features = self.monitor.features.get(item.camera)
+        item.data["rain"] = {**(features or {}), "raining": False}
+        return item

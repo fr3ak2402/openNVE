@@ -453,6 +453,18 @@ def test_gpu_agents_get_two_threads(raw_file):
     assert "device tiles gpu" in workflow.thread_report()
     run = opennve.Workflow.from_steps("gpu", steps, frames=[tiles], agents=[agent], cpus=2).run()
     assert len(run.results) == 4  # runs on the GPU or falls back to the CPU
+    # more threads per accelerator
+    step = {**steps[3], "accelerator_threads": 3}
+    workflow = opennve.Workflow.from_steps("gpu", [*steps[:3], step, steps[4]], frames=[tiles], agents=[agent], cpus=8)
+    assert {step["name"]: step for step in workflow.thread_plan()["steps"]}["agent"]["threads"] == 3
+    mixed = {**agent, "device": ["gpu", "cpu"]}
+    workflow = opennve.Workflow.from_steps("gpu", [*steps[:3], step, steps[4]], frames=[tiles], agents=[mixed], cpus=8)
+    plan = {step["name"]: step for step in workflow.thread_plan()["steps"]}["agent"]
+    assert plan["device_threads"]["tiles"] == ["gpu"] * 3 + ["cpu"] * 7
+    for wrong in (0, "3", True):
+        with pytest.raises(ValueError, match="accelerator_threads"):
+            opennve.Workflow.from_steps("gpu", [*steps[:3], {**steps[3], "accelerator_threads": wrong}, steps[4]],
+                                        frames=[tiles], agents=[agent], cpus=8)
 
 
 def test_os_info(monkeypatch):
@@ -466,6 +478,29 @@ def test_os_info(monkeypatch):
     monkeypatch.setattr(system, "_run", lambda command, timeout=5: "24B83\n")
     assert system.os_info() == {"family": "macOS", "name": "macOS 15.1 Sequoia", "version": "15.1", "build": "24B83",
                                 "kernel": "Darwin " + system.platform.release()}
+
+
+@needs_tflite
+def test_default_accelerator_threads(raw_file, monkeypatch):
+    """LiteRT 2.5 (releases the interpreter lock): one GPU thread per 4 cores, 2 to 4; LiteRT 2.4: 2."""
+    from opennve.agents import _litert
+
+    tiles = {"name": "t16", "mode": "binary", "tiles": {"size": 16, "min_events": 1}}
+    agent = {"name": "tiles", "model": str(DATA / "agent_tiles.tflite"), "frame": "t16", "device": "gpu"}
+    steps = [{"type": "raw", "path": str(raw_file), "block_ms": 250}, {"type": "windows", "count": 1},
+             {"type": "frames", "frame": "t16"}, {"type": "agent", "agent": "tiles"}, {"type": "collect"}]
+
+    def threads(cpus, device="gpu", **step):
+        workflow = opennve.Workflow.from_steps("gpu", [*steps[:3], {**steps[3], **step}, steps[4]], frames=[tiles],
+                                               agents=[{**agent, "device": device}], cpus=cpus)
+        return {item["name"]: item for item in workflow.thread_plan()["steps"]}["agent"]
+
+    monkeypatch.setattr(_litert, "releases_interpreter_lock", lambda: True)
+    assert [threads(cpus)["threads"] for cpus in (2, 4, 8, 12, 16, 32)] == [2, 2, 2, 3, 4, 4]
+    assert threads(16, accelerator_threads=2)["threads"] == 2  # set explicitly
+    assert threads(16, device=["gpu", "cpu"])["device_threads"]["tiles"][:5] == ["gpu"] * 4 + ["cpu"]
+    monkeypatch.setattr(_litert, "releases_interpreter_lock", lambda: False)
+    assert threads(16)["threads"] == 2
 
 
 @needs_tflite

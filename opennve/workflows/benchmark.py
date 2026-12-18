@@ -35,9 +35,10 @@ SETTINGS: dict[str, typing.Union[str, list[str]]] = {
     "gpu+cpu": ["gpu", "cpu"],
     "npu": "npu",
     "npu+cpu": ["npu", "cpu"],
+    "gpu+npu": ["gpu", "npu"],
 }
 # folder of each setting in the output folder
-FOLDERS = {"cpu": "cpu", "gpu": "gpu", "gpu+cpu": "cpu_gpu", "npu": "npu", "npu+cpu": "cpu_npu"}
+FOLDERS = {"cpu": "cpu", "gpu": "gpu", "gpu+cpu": "cpu_gpu", "npu": "npu", "npu+cpu": "cpu_npu", "gpu+npu": "gpu_npu"}
 
 Say = typing.Callable[[str], None]
 
@@ -59,6 +60,8 @@ def available_settings(info: typing.Optional[dict] = None) -> list[str]:
         settings += ["gpu", "gpu+cpu"]
     if info.get("npus") and any(npu.get("sdk_installed") for npu in litert.get("npu", [])):
         settings += ["npu", "npu+cpu"]
+        if "gpu" in settings:  # both accelerators at the same time
+            settings.append("gpu+npu")
     return settings
 
 
@@ -82,9 +85,30 @@ def system_text(info: dict) -> str:
     litert = info.get("litert") or {}
     if litert.get("version"):
         parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
-        parts += [f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else " (runtime not installed)") for npu in litert.get("npu", [])]
+        parts += [f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" ({npu.get('reason') or 'runtime not installed'})")
+                  for npu in litert.get("npu", [])]
         lines.append(f"  LiteRT      {litert['version']}: {', '.join(parts)}")
     return "\n".join(lines)
+
+
+def setting_label(setting: str, batch_size: typing.Optional[int] = None,
+                  accelerator_threads: typing.Optional[int] = None) -> str:
+    """Name of a run: the setting, with the batch size and the threads per accelerator if given
+    ("gpu b32", "gpu b32 t3")."""
+    return (setting + ("" if batch_size is None else f" b{batch_size}")
+            + ("" if accelerator_threads is None else f" t{accelerator_threads}"))
+
+
+def check_batch_sizes(batch_sizes, what: str = "batch sizes") -> list[int]:
+    """The batch sizes (or other counts) as a list of positive integers without repeats
+    (ValueError otherwise)."""
+    values = []
+    for value in batch_sizes or []:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{what} must be positive integers, not {value!r}")
+        if value not in values:
+            values.append(value)
+    return values
 
 
 def _devices(setting: str) -> list[str]:
@@ -178,19 +202,27 @@ def measure_frames(frame_config, windows) -> dict[str, typing.Any]:
             "tiles": tiles, "ms_per_window": best * 1000 / max(1, len(windows)), "ms_per_tile": best * 1000 / max(1, tiles)}
 
 
-def _workflow_config(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path):
+def _workflow_config(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
+                     batch_size: typing.Optional[int] = None, accelerator_threads: typing.Optional[int] = None):
     devices = SETTINGS[setting]
+    changes = {"device": devices, "gpu_precision": precision}
+    if batch_size is not None:
+        changes["batch_size"] = batch_size
     names = set()
     steps = copy.deepcopy(config.steps)
+    if accelerator_threads is not None:
+        for step in steps:
+            if step.get("type") == "agent":
+                step["accelerator_threads"] = accelerator_threads
     for step in steps:  # inline agents
         if step.get("type") in ("agent", "require", "label_events", "log"):
             values = step.get("agent") if isinstance(step.get("agent"), list) else [step.get("agent")]
             for value in values:
                 if isinstance(value, dict):
-                    value["device"], value["gpu_precision"] = devices, precision
+                    value.update(changes)
                 elif isinstance(value, str):
                     names.add(value)
-    agents = [agent.copy(device=devices, gpu_precision=precision) if agent.name in names else agent for agent in agents]
+    agents = [agent.copy(**changes) if agent.name in names else agent for agent in agents]
     if recording is not None:
         steps[0]["path"] = str(recording)
     if blocks:
@@ -210,29 +242,49 @@ def _rows(path: str) -> collections.Counter:
 
 
 def run_setting(config, agents: list, setting: str, recording, precision: str, cpus, blocks, folder: pathlib.Path,
-                say: Say = _quiet, usage: bool = False) -> dict[str, typing.Any]:
-    """Runs the workflow once with the agents on the devices of the setting."""
+                say: Say = _quiet, usage: bool = False, profile: bool = False,
+                batch_size: typing.Optional[int] = None,
+                accelerator_threads: typing.Optional[int] = None) -> dict[str, typing.Any]:
+    """Runs the workflow once with the agents on the devices of the setting. profile: also
+    sample where the threads of each step spend their time (opennve.profiler). batch_size:
+    inputs per model call of the agents (None: as configured); the result is then named
+    "<setting> b<batch_size>". accelerator_threads: agent threads per GPU / NPU (None: automatic, AgentStep.default_accelerator_threads);
+    the name then ends with " t<threads>"."""
+    import contextlib
+
+    from ..profiler import SamplingProfiler
     from .engine import Workflow
 
     folder.mkdir(parents=True, exist_ok=True)
-    workflow = Workflow(_workflow_config(config, agents, setting, recording, precision, cpus, blocks, folder))
-    say(f"\n=== {setting} ===")
+    workflow = Workflow(_workflow_config(config, agents, setting, recording, precision, cpus, blocks, folder, batch_size,
+                                         accelerator_threads))
+    label = setting_label(setting, batch_size, accelerator_threads)
+    say(f"\n=== {label} ===")
     say(workflow.thread_report())
     from ..monitor import UsageMonitor, usage_text
 
+    prefix = f"{workflow.name}:"
+    profiler = SamplingProfiler(groups=lambda name: name.split(":")[1] if name.startswith(prefix) else None) \
+        if profile else None
     start = time.perf_counter()
-    if usage:
-        # one sample per second: the monitor thread takes Python's lock briefly each time
-        with UsageMonitor(interval_s=1.0) as monitor:
+    with profiler if profiler is not None else contextlib.nullcontext():
+        if usage:
+            # one sample per second: the monitor thread takes Python's lock briefly each time
+            with UsageMonitor(interval_s=1.0) as monitor:
+                workflow.run()
+            seconds = time.perf_counter() - start
+            usage = monitor.summary()
+        else:
             workflow.run()
-        seconds = time.perf_counter() - start
-        usage = monitor.summary()
-    else:
-        workflow.run()
-        seconds = time.perf_counter() - start
-        usage = None
+            seconds = time.perf_counter() - start
+            usage = None
     statistics = workflow.statistics()
     say(workflow.statistics_report())
+    profile_text = None
+    if profiler is not None:
+        profile_text = profiler.report(order=[step["name"] for step in statistics["steps"]])
+        (folder / "profile.txt").write_text(profile_text + "\n", encoding="utf-8")
+        say(profile_text)
     inputs: dict[str, int] = {}
     files: dict[str, int] = {}
     frames_ms = None
@@ -251,7 +303,10 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
     used = {name.split("+")[0] for name in inputs}
     tiles = sum(inputs.values())
     return {
-        "setting": setting,
+        "setting": label,
+        "base_setting": setting,
+        "batch_size": batch_size,
+        "accelerator_threads": accelerator_threads,
         "devices": SETTINGS[setting],
         "seconds": seconds,
         "tiles": tiles,
@@ -264,6 +319,8 @@ def run_setting(config, agents: list, setting: str, recording, precision: str, c
         "threads": workflow.thread_plan(),
         "usage": usage,
         "steps": statistics["steps"],
+        "profile": profiler.result(groups=[step["name"] for step in statistics["steps"]]) if profiler is not None else None,
+        "profile_text": profile_text,
     }
 
 
@@ -299,6 +356,9 @@ def benchmark_workflow(
     output="output",
     say: Say = _quiet,
     usage: bool = False,
+    profile: bool = False,
+    batch_sizes: typing.Optional[typing.Sequence[int]] = None,
+    accelerator_threads: typing.Optional[typing.Sequence[int]] = None,
 ) -> dict[str, typing.Any]:
     """Runs a workflow once per device setting and compares time and results.
 
@@ -310,7 +370,15 @@ def benchmark_workflow(
     for benchmark_<date>_<time>/ with the outputs of each setting and benchmark.json. say: called
     with the lines of the text report while it runs (print for the command line). usage: also measure
     the CPU, GPU and RAM usage of each run and of the model alone (opennve.UsageMonitor; off by
-    default).
+    default). profile: also sample where the threads of each step spend their time (functions per
+    step, opennve.profiler; off by default). batch_sizes: inputs per model call to try, for
+    instance [8, 32, 64, 128]: each setting runs once per batch size, named "<setting> b<size>"
+    (None: the batch size of the agent configurations). accelerator_threads: agent threads per
+    GPU / NPU to try, for instance [2, 3, 4]: each setting with an accelerator runs once per
+    value, named "<setting> t<threads>" (the cpu setting once).
+
+    The folder also gets report.txt: the whole report as text (system, frames, model, the time
+    per step of each setting, the profiles), to send when asking for help with the speed.
 
     Returns {"date", "system", "openNVE", "workflow", "recording", "precision", "settings",
     "frames", "model", "workflows" (one dict per setting), "comparison", "folder", "path"}.
@@ -327,6 +395,8 @@ def benchmark_workflow(
         raise ValueError(f"unknown settings: {', '.join(unknown)} (possible: {', '.join(SETTINGS)})")
     if precision not in ("fp16", "fp32"):
         raise ValueError("precision must be fp16 or fp32")
+    batch_sizes = check_batch_sizes(batch_sizes)
+    accelerator_threads = check_batch_sizes(accelerator_threads, "accelerator threads")
     info = system_info()
     settings = list(dict.fromkeys(settings or available_settings(info)))
     if "cpu" in settings:  # the reference first
@@ -342,10 +412,13 @@ def benchmark_workflow(
     say(system_text(info))
     if source:
         say(f"  recording   {source}")
-    say(f"\nSettings: {', '.join(settings)}" + (f" (GPU {precision})" if any(s != "cpu" for s in settings) else ""))
+    say(f"\nSettings: {', '.join(settings)}" + (f" (GPU {precision})" if any(s != "cpu" for s in settings) else "")
+        + (f", batch sizes {', '.join(map(str, batch_sizes))}" if batch_sizes else "")
+        + (f", accelerator threads {', '.join(map(str, accelerator_threads))}" if accelerator_threads else ""))
     report: dict[str, typing.Any] = {
         "date": stamp.isoformat(timespec="seconds"), "system": info, "openNVE": version_string(),
         "workflow": config.name, "recording": source, "precision": precision, "settings": settings,
+        "batch_sizes": batch_sizes or None, "accelerator_threads": accelerator_threads or None,
         "folder": str(folder),
     }
     if model:
@@ -363,16 +436,27 @@ def benchmark_workflow(
         say(f"\nFrames ({report['frames']['width']} x {report['frames']['height']}, {frame_config.name}): "
             f"{report['frames']['ms_per_window']:.2f} ms per window, {report['frames']['ms_per_tile']:.3f} ms per tile")
         devices = list(dict.fromkeys(device for setting in settings for device in _devices(setting)))
-        say("\nModel alone (one model per device):")
-        report["model"] = benchmark_agent(agent.copy(gpu_precision=precision), devices=devices,
-                                          frames=[window.frame(frame_config) for window in windows], count=512,
-                                          usage_s=2.0 if usage else 0)
+        say("\nModel alone (one model per device" + (", per batch size" if batch_sizes else "") + "):")
+        frames = [window.frame(frame_config) for window in windows]
+        report["model"] = []
+        for batch_size in batch_sizes or [None]:  # the batch sizes of the runs: the ceiling for each
+            changes = {"gpu_precision": precision, **({} if batch_size is None else {"batch_size": batch_size})}
+            # a multiple of the batch size, so that no input is padding
+            count = 512 if batch_size is None else max(1, -(-512 // batch_size)) * batch_size
+            report["model"] += benchmark_agent(agent.copy(**changes), devices=devices, frames=frames, count=count,
+                                               usage_s=2.0 if usage else 0)
         say(benchmark_report(report["model"]))
 
     results = []
     for setting in settings:
-        results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
-                                   folder / FOLDERS[setting], say, usage=usage))
+        threads_values = (accelerator_threads or [None]) if setting != "cpu" else [None]
+        for batch_size in batch_sizes or [None]:
+            for threads in threads_values:
+                name = (FOLDERS[setting] + ("" if batch_size is None else f"_b{batch_size}")
+                        + ("" if threads is None else f"_t{threads}"))
+                results.append(run_setting(config, agents, setting, recording, precision, cpus, blocks,
+                                           folder / name, say, usage=usage, profile=profile, batch_size=batch_size,
+                                           accelerator_threads=threads))
     report["workflows"] = results
     report["comparison"] = compare(results)
     say("")
@@ -381,8 +465,40 @@ def benchmark_workflow(
     path = folder / "benchmark.json"
     report["path"] = str(path)
     path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    text = folder / "report.txt"
+    text.write_text(full_report(report) + "\n", encoding="utf-8")
+    report["report"] = str(text)
     say(f"\nSaved: {path}")
+    say(f"Report as text: {text}")
     return report
+
+
+def _threads_text(plan) -> str:
+    """thread_plan() as one line: cores, queue size and threads per step (with the agents' devices)."""
+    if not isinstance(plan, dict):
+        return f"threads: {plan}"
+    steps = []
+    for step in plan.get("steps", []):
+        text = f"{step['name']} x{step['threads']}"
+        if step.get("devices"):
+            text += " (" + ", ".join(f"{agent}: {device}" for agent, device in step["devices"].items()) + ")"
+        steps.append(text)
+    return f"threads: {plan.get('cpus')} cores, queue {plan.get('queue_size')}; " + ", ".join(steps)
+
+
+def full_report(report: dict[str, typing.Any]) -> str:
+    """Everything as text: the comparison, the time per step of each setting and the profiles."""
+    lines = [f"openNVE benchmark-workflow, {report['date']}, openNVE {report['openNVE']}, workflow {report['workflow']}",
+             "", benchmark_workflow_report(report)]
+    for result in report["workflows"]:
+        lines += ["", f"=== {result['setting']}: {result['seconds']:.1f} s ===", _threads_text(result.get("threads"))]
+        for step in result["steps"]:
+            dropped = f", {step['dropped']} dropped" if step.get("dropped") else ""
+            lines.append(f"  {step['name']:<16} x{step['threads']}  {step['items']} items{dropped}, "
+                         f"{step['mean_ms']:.2f} ms per item, {step['seconds']:.2f} s")
+        if result.get("profile_text"):
+            lines += ["", result["profile_text"]]
+    return "\n".join(lines)
 
 
 def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = False) -> str:
@@ -395,13 +511,16 @@ def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = 
         lines.append(system_text(report["system"]))
         if report.get("recording"):
             lines.append(f"  recording   {report['recording']}")
-        lines.append(f"\nSettings: {', '.join(report['settings'])}")
+        lines.append(f"\nSettings: {', '.join(report['settings'])}"
+                     + (f", batch sizes {', '.join(map(str, report['batch_sizes']))}" if report.get("batch_sizes") else "")
+                     + (f", accelerator threads {', '.join(map(str, report['accelerator_threads']))}"
+                        if report.get("accelerator_threads") else ""))
         if report.get("frames"):
             frames = report["frames"]
             lines.append(f"\nFrames ({frames['width']} x {frames['height']}, {frames['frame']}): "
                          f"{frames['ms_per_window']:.2f} ms per window, {frames['ms_per_tile']:.3f} ms per tile")
         if report.get("model"):
-            lines.append("\nModel alone (one model per device):")
+            lines.append("\nModel alone (one model per device" + (", per batch size" if report.get("batch_sizes") else "") + "):")
             lines.append(benchmark_report(report["model"]))
         lines.append("")
     comparison = report["comparison"]
@@ -410,13 +529,14 @@ def benchmark_workflow_report(report: dict[str, typing.Any], table_only: bool = 
                  else f"Results (compared with {comparison['reference']}):")
     measured = any(result.get("usage") for result in report["workflows"])  # usage columns only when measured
     usage_header = f"{'CPU':>5} {'GPU':>5} {'RAM':>8}  " if measured else ""
-    lines.append(f"{'setting':<9} {'time':>8} {'tiles/s':>9} {'speed':>7}  {'same events':>11}  {usage_header}tiles per device")
+    width = max([9] + [len(result["setting"]) for result in report["workflows"]])
+    lines.append(f"{'setting':<{width}} {'time':>8} {'tiles/s':>9} {'speed':>7}  {'same events':>11}  {usage_header}tiles per device")
     for result in report["workflows"]:
         devices = ", ".join(f"{name} {count}" for name, count in result["inputs_per_device"].items())
         if result["fell_back"]:
             devices += "  (device not available: ran on the CPU)"
         same = "-" if result.get("same_events") is None else f"{result['same_events'] * 100:.2f}%"
-        lines.append(f"{result['setting']:<9} {result['seconds']:>7.1f}s {result['tiles_per_second'] or 0:>9.0f} "
+        lines.append(f"{result['setting']:<{width}} {result['seconds']:>7.1f}s {result['tiles_per_second'] or 0:>9.0f} "
                      f"{result['speedup'] or 0:>6.2f}x  {same:>11}  "
                      + (f"{_usage_columns(result.get('usage'))}  " if measured else "") + devices)
     if any(result.get("usage") for result in report["workflows"]):

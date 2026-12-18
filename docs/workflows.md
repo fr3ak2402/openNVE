@@ -157,6 +157,45 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 | `min_windows` | `1` | Minimum number of windows with at least one selected prediction |
 | `min_pixels` | `null` | Segmentation: a prediction counts only with at least this many target pixels |
 
+**`rain`** – recognizes rain in the events and drops rainy blocks, so nothing after it runs while it rains (no agent, nothing written). No trained model: on an event camera a falling drop is a thin streak in a time slice of a few milliseconds, and rain is **many similar streaks** everywhere in the image, with one common direction (vertical, or slanted in the wind) and about the same length, that **move together along that direction**. Insects, a car, swaying plants or noise are a few compact objects, have no common direction, or do not move along it. The step measures this in time slices of `slice_ms` (images of the events, isolated pixels left out as noise):
+
+| Feature | Meaning | Rain |
+|---|---|---|
+| `rate` | events per ms and megapixel | many |
+| `coverage` | share of the image (cells of `cell` pixels) with structured activity | almost everywhere |
+| `alignment` | 0 .. 1: how strongly one direction dominates the gradients of the slices (structure tensor) | high |
+| `angle` | direction of the structures in degrees from vertical (> 0: lower end to the right) | near 0, slanted in the wind |
+| `streaks` | elongated objects (connected pixels, at least `streak_elongation` times as long as wide) within `streak_angle` degrees of the common direction, per slice and megapixel | many |
+| `similarity` | 0 .. 1: share of all objects that are such similar streaks | high |
+| `motion` | -1 .. 1: consecutive slices fit better moved along the common direction (> 0, falling) or against it | high |
+| `verticality`, `fall` | vertical structures, motion straight down (vertical rain only) | – |
+
+The features need about a second of events, so the step collects the blocks of each camera into **periods of `period_ms`** (1000 ms; with blocks of 40 ms that is 25 blocks) and judges every full period: it is rainy if every threshold that is set is reached, and a few periods in a row switch rain on and off (hysteresis), so the state does not flicker. The state holds until the next period: blocks after a rainy period are dropped. Blocks of at least `period_ms` are judged on their own. Put the step right after the source (it runs in one thread and gets the blocks in order).
+
+```json
+{"type": "camera"},
+{"type": "rain", "min_motion": 0.5},
+{"type": "windows", "count": 3},
+...
+```
+
+| Parameter | Default | Description |
+|---|---|---|
+| `min_rate` | `20` | Events per ms and megapixel (leaves out almost empty periods) |
+| `min_coverage` | `0.4` | Share of the image with activity |
+| `min_alignment` | `0.3` | One common direction |
+| `min_streaks` | `20` | Similar streaks per slice and megapixel |
+| `min_similarity` | `0.3` | Share of the objects that are similar streaks |
+| `min_motion` | `0.4` | Motion along the streaks, falling |
+| `max_angle` | `45` | Largest angle of the streaks from vertical |
+| `min_verticality`, `min_fall` | `null` | Vertical structures, motion straight down (only for vertical rain) |
+| `period_ms` | `1000` | Length of the periods that are judged (blocks are collected into them) |
+| `on_windows`, `off_windows` | `2`, `3` | Rainy periods in a row that switch rain on, dry periods that switch it off |
+| `scope` | `"all"` | `all`: rain seen by one camera stops all cameras; `camera`: each camera on its own |
+| `slice_ms`, `max_slices`, `scale`, `max_shift`, `cell`, `cell_level`, `streak_elongation`, `streak_angle` | `10`, `24`, `2`, `12`, `16`, `0.25`, `2.5`, `20` | How the features are measured |
+
+`null` switches a threshold off. The defaults are starting values from simulated rain (vertical, fast, light and slanted) against insects, swaying vegetation and grass, a cable and noise: the features depend on the sensor, the lens, the distance of the drops and the noise filter, so **calibrate them with your recordings**: `opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000` (use the `period_ms` of the step) shows the features of both and suggests thresholds that separate them (with the step to copy); `opennve rain recording.h5` shows which periods the thresholds find rainy (`--csv` per period). The workflow log says when rain starts and stops; the statistics count the dropped blocks (`rain_blocks`, `rain_periods`). Kept blocks carry the last features in `item.data["rain"]`. In Python: `opennve.events.rain.rain_features(window)`, `RainDetector`, `RainMonitor`.
+
 **`label_events`** – labels the events of the block with the predictions: an event is labeled if, in a window containing its time stamp, the agent predicted a target pixel at its position (segmentation) or selected its tile (classification). With overlapping windows, one match is enough.
 
 | Parameter | Default | Description |
@@ -264,12 +303,12 @@ report.save("output/evaluation.json")
   - `agent`: one thread per core (at most 16) with **one TensorFlow Lite interpreter thread each** — several interpreters in parallel are faster than one interpreter with several threads, and *agent threads × interpreter threads* never exceeds the cores. Above 16 cores, the remaining cores go to the interpreters. Several agent steps share the cores equally. TensorFlow (Keras) models run in one thread, TensorFlow uses all cores itself.
   - With a fixed number of agent threads, agents with `"threads": "auto"` get *cores / agent threads* interpreter threads; with fixed interpreter threads in `agents.json`, the agent step gets *cores / interpreter threads* threads.
   - `frames`, `tiles`: 1 thread up to 7 cores, 2 from 8 cores (they need ~0.1 ms per tile against ~4 ms in the agent).
-  - Agents with several devices (`"device": ["gpu", "cpu"]`): 2 threads per accelerator, the other cores on the CPU; see [GPU and NPU](accelerators.md#gpu-and-cpu-together).
+  - Agents on a GPU / NPU: with LiteRT 2.5 one thread per 4 cores, 2 to 4; with LiteRT 2.4 and other accelerator backends (Hailo, ...) 2. Agents with several devices (`"device": ["gpu", "cpu"]`): that many threads per accelerator, the other cores on the CPU; see [GPU and NPU](accelerators.md#gpu-and-cpu-together). `"accelerator_threads": n` on the agent step sets the number.
   - `opennve workflow threads workflows.json` (or `workflow.thread_report()`, `workflow.thread_plan()`) shows the threads for this machine; `--cpus 8` shows them for another one.
 - Sources and `write` / `collect` run in one thread.
 - The steps are connected by queues of `queue_size` items. When a step is slower than the source, the queue fills up and the source waits; for live cameras the camera buffer then grows, so give slow steps enough threads.
 - With `"ordered": true`, the sinks write the items in the original order.
-- Threads help where the work releases Python's global interpreter lock: numpy, OpenCV, the LiteRT interpreter (CPU) and TensorFlow do. LiteRT's GPU / NPU path (CompiledModel, LiteRT 2.4) does not: while it computes, the other threads wait, so `"device": ["gpu", "cpu"]` gains little or nothing for `.tflite` models; `opennve benchmark --devices cpu,gpu,cpu+gpu` measures it. On a 2-core machine, 2 `agent` threads with 1 interpreter thread each ran a U-Net (80 × 80 tiles) at 3.7 ms per tile, 1 agent thread with 2 interpreter threads at 4.7 ms, 1 × 1 at 6.9 ms; 2 × 2 (more threads than cores) made an int8 model 4 times slower.
+- Threads help where the work releases Python's global interpreter lock: numpy, OpenCV, the LiteRT interpreter (CPU) and TensorFlow do. LiteRT's GPU / NPU path (CompiledModel) does from LiteRT 2.5 on; 2.4 held the lock while the GPU computed, so the other threads waited (on a Mac Studio M4 Max a workflow reached only half of what the model alone could do). `opennve benchmark --devices cpu,gpu,cpu+gpu` measures it. On a 2-core machine, 2 `agent` threads with 1 interpreter thread each ran a U-Net (80 × 80 tiles) at 3.7 ms per tile, 1 agent thread with 2 interpreter threads at 4.7 ms, 1 × 1 at 6.9 ms; 2 × 2 (more threads than cores) made an int8 model 4 times slower.
 - `workflow.statistics()` / `statistics_report()` show the items, dropped items and time per item of every step: the step with the highest time per item is the one to give more threads.
 
 ## Stopping and errors

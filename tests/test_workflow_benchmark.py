@@ -7,7 +7,7 @@ import pathlib
 import pytest
 
 import opennve
-from opennve.workflows.benchmark import SETTINGS, available_settings
+from opennve.workflows.benchmark import FOLDERS, SETTINGS, available_settings
 
 from test_agents import _has_tflite
 from test_workflows import raw_file  # noqa: F401  (fixture)
@@ -78,6 +78,137 @@ def test_benchmark_workflow(raw_file, tmp_path):  # noqa: F811
 
 
 @needs_tflite
+def test_profile(raw_file, tmp_path):  # noqa: F811
+    lines = []
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], model=False,
+                                        output=tmp_path / "output", say=lines.append, profile=True)
+    profile = report["workflows"][0]["profile"]
+    # every step of the workflow is a group (also one too short to be sampled), with its busy share
+    assert {"raw", "windows", "frames", "agent", "write"} <= set(profile["groups"])
+    assert list(profile["groups"])[:2] == ["raw", "windows"]
+    agent = profile["groups"]["agent"]
+    assert agent["samples"] > 0 and 0 <= agent["busy"] <= 1
+    assert any("predict" in row["function"] or "process" in row["function"] for row in agent["total"])
+    folder = pathlib.Path(report["folder"])
+    assert (folder / "cpu" / "profile.txt").exists()
+    text = pathlib.Path(report["report"]).read_text()
+    for part in ("openNVE benchmark-workflow", "=== cpu:", "ms per item", "Profile:", "== agent", "self (the function"):
+        assert part in text, part
+    assert "Report as text:" in "\n".join(lines)
+
+
+@needs_tflite
+def test_batch_sizes(raw_file, tmp_path):  # noqa: F811
+    lines = []
+    workflows = _workflows(tmp_path, raw_file)
+    report = opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                        blocks=2, output=tmp_path / "output", say=lines.append, batch_sizes=[4, 16, 4])
+    assert report["batch_sizes"] == [4, 16]
+    assert [result["setting"] for result in report["workflows"]] == ["cpu b4", "cpu b16"]
+    assert [result["batch_size"] for result in report["workflows"]] == [4, 16]
+    assert all(result["base_setting"] == "cpu" for result in report["workflows"])
+    folder = pathlib.Path(report["folder"])
+    assert (folder / "cpu_b4").is_dir() and (folder / "cpu_b16").is_dir()
+    # the same results with every batch size
+    assert report["workflows"][1]["same_events"] in (None, 1.0)
+    text = opennve.benchmark_workflow_report(report)
+    assert "batch sizes 4, 16" in text and "cpu b16" in text
+    with pytest.raises(ValueError):
+        opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                   output=tmp_path / "output", batch_sizes=[0])
+
+
+@needs_tflite
+def test_model_alone_per_batch_size(raw_file, tmp_path):  # noqa: F811
+    """The model alone runs with every batch size of the runs: the ceiling of each."""
+    report = opennve.benchmark_workflow(_workflows(tmp_path, raw_file), "insects", settings=["cpu"], blocks=2,
+                                        output=tmp_path / "output", batch_sizes=[4, 16])
+    assert [(entry["requested"], entry["batch_size"]) for entry in report["model"]] == [("cpu", 4), ("cpu", 16)]
+    assert all(entry["inputs"] % entry["batch_size"] == 0 for entry in report["model"])  # no padding
+    assert "per batch size" in opennve.benchmark_workflow_report(report)
+
+
+@needs_tflite
+def test_accelerator_threads(raw_file, tmp_path):  # noqa: F811
+    """The cpu setting runs once; the threads reach the agent step (here: CPU only, so the
+    plan does not change, but the runs are named and kept apart)."""
+    workflows = _workflows(tmp_path, raw_file)
+    report = opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False, blocks=2,
+                                        output=tmp_path / "output", accelerator_threads=[2, 3])
+    assert report["accelerator_threads"] == [2, 3]
+    assert [result["setting"] for result in report["workflows"]] == ["cpu"]
+    assert opennve.workflows.benchmark.setting_label("gpu", 64, 3) == "gpu b64 t3"
+    with pytest.raises(ValueError):
+        opennve.benchmark_workflow(workflows, "insects", settings=["cpu"], model=False,
+                                   output=tmp_path / "output", accelerator_threads=[0])
+
+
+def test_accelerator_threads_in_workflow_config():
+    from opennve.workflows.benchmark import _workflow_config
+    from opennve.workflows.engine import WorkflowConfig
+
+    config = WorkflowConfig.from_dict({"name": "w", "steps": [
+        {"type": "recording", "path": "x.h5"}, {"type": "agent", "agent": {"name": "a", "model": "m.tflite"}}]})
+    changed = _workflow_config(config, [], "gpu", None, "fp16", None, None, pathlib.Path("out"), 32, 3)
+    agent_step = changed.steps[1]
+    assert agent_step["accelerator_threads"] == 3 and agent_step["agent"]["batch_size"] == 32
+    assert "accelerator_threads" not in config.steps[1]  # the original stays as it is
+
+
+def test_batch_size_option():
+    import argparse
+
+    from opennve.cli import _batch_sizes, main
+
+    assert _batch_sizes("8, 32") == [8, 32]
+    for text in ("8,x", "0", ""):
+        with pytest.raises(argparse.ArgumentTypeError):
+            _batch_sizes(text)
+    with pytest.raises(SystemExit):
+        main(["benchmark-workflow", "w.json", "--batch-size", "8,x"])
+
+
+def test_sampling_profiler():
+    import queue
+    import threading
+
+    from opennve.profiler import SamplingProfiler
+
+    items = queue.Queue()
+
+    def work():  # at least 0.3 s, so that every thread is sampled also on a fast computer
+        import time
+
+        total, end = 0, time.perf_counter() + 0.3
+        while time.perf_counter() < end:
+            for value in range(10_000):
+                total += value * value
+        items.put(total)
+
+    def wait():
+        items.get()
+
+    threads = [threading.Thread(target=work, name="w:frames:0"), threading.Thread(target=wait, name="w:write:0"),
+               threading.Thread(target=wait, name="other")]
+    with SamplingProfiler(interval_ms=2) as profiler:
+        for thread in threads:
+            thread.start()
+        items_extra = threading.Thread(target=lambda: items.put(0))
+        threads[0].join()
+        items_extra.start()
+        for thread in threads[1:] + [items_extra]:
+            thread.join()
+    result = profiler.result()
+    assert set(result["groups"]) == {"frames", "write"}  # "other" is no workflow thread
+    frames, write = result["groups"]["frames"], result["groups"]["write"]
+    assert frames["busy"] > 0.8 and frames["self"][0]["function"] == "work"
+    assert write["busy"] < 0.3  # waited for the queue
+    assert all("threading.py" not in row["file"] for row in frames["total"])
+    text = profiler.report(order=["frames", "write"])
+    assert text.index("== frames") < text.index("== write") and "busy" in text
+
+
+@needs_tflite
 def test_quick_run_and_errors(raw_file, tmp_path):  # noqa: F811
     path = _workflows(tmp_path, raw_file)
     report = opennve.benchmark_workflow(path, settings=["cpu"], blocks=2, model=False, output=tmp_path / "o")
@@ -93,7 +224,10 @@ def test_available_settings():
     assert available_settings(info) == ["cpu", "gpu", "gpu+cpu"]
     info = {"litert": {"compiled_model": True, "gpu": None, "npu": [{"name": "x", "sdk_installed": True}]}, "npus": [{"name": "x"}]}
     assert available_settings(info) == ["cpu", "npu", "npu+cpu"]
-    assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu"}
+    info = {"litert": {"compiled_model": True, "gpu": "Metal", "npu": [{"name": "x", "sdk_installed": True}]},
+            "npus": [{"name": "x"}]}
+    assert available_settings(info) == ["cpu", "gpu", "gpu+cpu", "npu", "npu+cpu", "gpu+npu"]
+    assert set(SETTINGS) == {"cpu", "gpu", "gpu+cpu", "npu", "npu+cpu", "gpu+npu"} == set(FOLDERS)
 
 
 def test_usage_monitor():

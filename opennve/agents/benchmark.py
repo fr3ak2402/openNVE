@@ -101,10 +101,14 @@ def benchmark_agent(
             if len(agents) == 1:
                 result["note"] = notes[0][1] if notes else None
             else:
-                if any(type(agent.backend).__name__ == "CompiledModelBackend" for agent in agents):
-                    # measured: run_by_index of LiteRT 2.x does not release the GIL
+                from ._litert import releases_interpreter_lock
+
+                if (any(type(agent.backend).__name__ == "CompiledModelBackend" for agent in agents)
+                        and not releases_interpreter_lock()):
+                    # measured: run_by_index of LiteRT 2.4 does not release the GIL (2.5 does)
                     notes.append(("together", "LiteRT holds Python's interpreter lock while the GPU / NPU computes, "
-                                  "so the other devices wait meanwhile (as in a workflow with a device list)"))
+                                  "so the other devices wait meanwhile (as in a workflow with a device list); "
+                                  "LiteRT 2.5 releases it: pip install -U ai-edge-litert"))
                 result["note"] = "; ".join(f"{part}: {note}" for part, note in notes) or None
             result["batch_size"] = getattr(agents[0].backend, "batch_size", None) or config.batch_size
             for agent in agents:  # warm up

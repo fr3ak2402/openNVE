@@ -18,7 +18,7 @@ Own steps:
             return item                       # None drops the item
 
 Modules: base (Step, StepContext, register_step), sources (camera, recording / raw / hdf5), processing (windows,
-frames, tiles, agent, require, label_events, log, callback), sinks (write, collect).
+frames, tiles, agent, require, rain, label_events, log, callback), sinks (write, collect).
 """
 
 from .base import COMMON_PARAMETERS, Step, StepContext, get_step_class, list_steps, register_step
@@ -28,6 +28,7 @@ from .processing import (
     FramesStep,
     LabelEventsStep,
     LogStep,
+    RainStep,
     RequireStep,
     TilesStep,
     WindowsStep,
@@ -48,6 +49,7 @@ __all__ = [
     "LabelEventsStep",
     "LogStep",
     "Hdf5Source",
+    "RainStep",
     "RawSource",
     "RecordingSource",
     "RequireStep",

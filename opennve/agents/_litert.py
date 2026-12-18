@@ -18,7 +18,7 @@ import typing
 
 import numpy as np
 
-from .backends import Backend, ModelInput
+from .backends import Backend, ModelInput, remainder_size, run_in_chunks
 
 DEVICES = ("cpu", "gpu", "npu", "auto")
 
@@ -32,10 +32,29 @@ def compiled_model_available() -> bool:
     return True
 
 
+def litert_version() -> typing.Optional[tuple[int, ...]]:
+    """The version of the installed ai-edge-litert as numbers, (2, 5, 0); None if not installed."""
+    import importlib.metadata
+    import re
+
+    try:
+        text = importlib.metadata.version("ai-edge-litert")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def releases_interpreter_lock() -> bool:
+    """Whether LiteRT's CompiledModel (GPU / NPU) lets other Python threads run while it computes:
+    from LiteRT 2.5 on (2.4 held Python's interpreter lock for the whole inference)."""
+    version = litert_version()
+    return version is not None and version >= (2, 5)
+
+
 def _require_compiled_model():
     if not compiled_model_available():
         raise ImportError(
-            "GPU and NPU agents need LiteRT 2.4 or newer: pip install --upgrade \"ai-edge-litert>=2.4\""
+            "GPU and NPU agents need LiteRT 2.4 or newer (2.5 recommended): pip install --upgrade \"ai-edge-litert>=2.5\""
         )
 
 
@@ -299,6 +318,14 @@ def _explain(device: str, model: str, error: str) -> str:
     return f"{name}: not available or cannot run {model}" + (f" ({text})" if text else "")
 
 
+def _short_error(error: str, limit: int = 300) -> str:
+    """A LiteRT error on one line without its source locations."""
+    import re
+
+    text = " ".join(re.sub(r"ERROR: \[[^\]]*\]|└", " ", error).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 class AcceleratorUnavailable(RuntimeError):
     """The requested accelerator cannot run the model on this machine."""
 
@@ -308,15 +335,24 @@ class CompiledModelBackend(Backend):
 
     batch_size: inputs per call (the model is compiled for this batch size).
     threads: CPU threads for operations that run on the CPU.
-    gpu_precision: "fp16" (default, faster) or "fp32".
+    gpu_precision: "fp16" (default, faster) or "fp32"; also the precision of models compiled for
+        the Apple Neural Engine (it computes in float16).
     cpu_fallback: False: all operations must run on the accelerator (else AcceleratorUnavailable);
         True: unsupported operations run on the CPU (device "gpu+cpu").
     verify: on a GPU / NPU, compare the results of a test input with the CPU once; if the classes
         differ (accelerator bugs), raise AcceleratorUnavailable.
+    On a Mac, "npu" is the Apple Neural Engine (opennve.agents._coreai): the model is compiled for
+    Core AI first (cached), which needs LiteRT 2.5, macOS 27 and pip install "opennve[npu-apple]".
+    remainder: from batch size 16 on, also compile the model for a quarter of the batch size, for
+        the last, incomplete chunk of a batch (less padding: 261 tiles with batch size 32 run as
+        8 x 32 + 1 x 8 instead of 9 x 32).
     """
 
+    chunks_itself = True  # predict takes batches of any size
+
     def __init__(self, path, device: str, batch_size: int = 1, threads: int = 1, gpu_precision: str = "fp16",
-                 cpu_fallback: bool = False, verify: bool = True, data: typing.Optional[bytes] = None):
+                 cpu_fallback: bool = False, verify: bool = True, data: typing.Optional[bytes] = None,
+                 remainder: bool = True):
         with _QuietStderr():
             _require_compiled_model()
             from ai_edge_litert.compiled_model import CompiledModel
@@ -327,13 +363,32 @@ class CompiledModelBackend(Backend):
         if data is None:
             with open(os.fspath(path), "rb") as file:
                 data = static_model(file.read(), self.batch_size)
+        reference_data = data  # the static model as it is, for the comparison with the CPU
+        # Apple Neural Engine: Core AI runs only models compiled for it ahead of time
+        self.coreai = False
+        if device == "npu":
+            from . import _coreai
+
+            if _coreai.is_apple_silicon():
+                state = _coreai.status()
+                if not state["available"]:
+                    raise AcceleratorUnavailable(f"NPU: {state['reason']}")
+                try:
+                    data = _coreai.compile_for_neural_engine(data, gpu_precision, allow_cpu=cpu_fallback)
+                except _coreai.CoreAiError as error:
+                    raise AcceleratorUnavailable(f"NPU: {os.path.basename(os.fspath(path))}: {error}") from error
+                self.coreai = True
         accelerator = {"cpu": HardwareAccelerator.CPU, "gpu": HardwareAccelerator.GPU, "npu": HardwareAccelerator.NPU}[device]
-        if cpu_fallback and device != "cpu":
+        if (cpu_fallback or self.coreai) and device != "cpu":
+            # Core AI: the CASTs of the float16 outputs to float32 run on the CPU (the Neural
+            # Engine cannot write float32); check_compiled made sure nothing else does
             accelerator |= HardwareAccelerator.CPU
         options = Options(
             hardware_accelerators=accelerator,
-            cpu_options=CpuOptions(num_threads=max(1, int(threads))) if device == "cpu" or cpu_fallback else None,
+            cpu_options=(CpuOptions(num_threads=1 if self.coreai and not cpu_fallback else max(1, int(threads)))
+                         if device == "cpu" or cpu_fallback or self.coreai else None),
             gpu_options=GpuOptions(enforce_f32=gpu_precision == "fp32") if device == "gpu" else None,
+            **({"apple_coreai_options": _coreai.runtime_options()} if self.coreai else {}),
         )
         if device == "gpu" and "tensorflow" in __import__("sys").modules:
             # TensorFlow and the LiteRT GPU accelerator crash in the same process
@@ -345,11 +400,15 @@ class CompiledModelBackend(Backend):
                 self.model = CompiledModel.from_buffer(data, options=options)
             except RuntimeError as error:
                 reason = _explain(device, os.path.basename(os.fspath(path)), str(error))
+                if self.coreai:  # new path: keep what LiteRT said
+                    reason += f" [Core AI; LiteRT: {_short_error(str(error))}]"
         if reason is not None:
             raise AcceleratorUnavailable(reason)
         # with the CPU in the set, is_fully_accelerated() counts the CPU too: the share of the
         # accelerator is only known for cpu_fallback=False (everything on the accelerator)
         self.fully_accelerated = bool(self.model.is_fully_accelerated()) and not (cpu_fallback and device != "cpu")
+        if self.coreai and not cpu_fallback:
+            self.fully_accelerated = True  # all but the output CASTs in Core AI (check_compiled)
         self.device = f"{device}+cpu" if cpu_fallback and device != "cpu" else device
         self.threads = max(1, int(threads))
         signatures = self.model.get_signature_list()
@@ -373,11 +432,26 @@ class CompiledModelBackend(Backend):
             self._run(np.zeros(shape, dtype=np.float32))
         self.verification: typing.Optional[dict[str, typing.Any]] = None
         if verify and device != "cpu":
-            self._verify(path, data, device)
+            self._verify(path, reference_data, device)
+        self._pads: dict = {}
+        self._small: typing.Optional[CompiledModelBackend] = None
+        small = remainder_size(self.batch_size) if remainder and shape and shape[0] == self.batch_size else None
+        if small:
+            try:
+                with open(os.fspath(path), "rb") as file:
+                    small_data = static_model(file.read(), small)
+                backend = CompiledModelBackend(path, device, small, threads, gpu_precision, cpu_fallback,
+                                               verify=False, data=small_data, remainder=False)
+                if backend._shape[0] == small:
+                    self._small = backend
+                else:  # the model has a fixed batch size
+                    backend.close()
+            except Exception:  # padding as before
+                self._small = None
 
     def _verify(self, path, data: bytes, device: str):
         test = np.random.default_rng(12345).random(self._shape).astype(np.float32)
-        reference = CompiledModelBackend(path, "cpu", self.batch_size, 1, verify=False, data=data)
+        reference = CompiledModelBackend(path, "cpu", self.batch_size, 1, verify=False, data=data, remainder=False)
         try:
             expected = reference._run(test)[0].astype(np.float32)
         finally:
@@ -395,7 +469,9 @@ class CompiledModelBackend(Backend):
             self.close()
             raise AcceleratorUnavailable(f"{device.upper()}: results of {model} differ from the CPU ({details})")
 
-    def _run(self, batch: np.ndarray) -> list[np.ndarray]:
+    def _run(self, batch: np.ndarray, copy: bool = True) -> list[np.ndarray]:
+        """One call with a batch of exactly the compiled size. copy=False: the outputs may share
+        memory with LiteRT until the next call."""
         dtype = self.input.dtype
         if np.issubdtype(dtype, np.integer) and self._input_quantization:
             scale, zero_point = self._input_quantization
@@ -411,25 +487,24 @@ class CompiledModelBackend(Backend):
             if np.issubdtype(output_dtype, np.integer) and quantization:
                 scale, zero_point = quantization
                 output = (output.astype(np.float32) - zero_point) * scale
-            results.append(np.array(output))
+            results.append(np.array(output) if copy else output)
         return results
 
     def predict(self, batch: np.ndarray) -> list[np.ndarray]:
-        count = len(batch)
-        if count == 0:
+        if len(batch) == 0:
             return []
-        size = self.batch_size
-        results: list[list[np.ndarray]] = []
-        for start in range(0, count, size):
-            chunk = batch[start : start + size]
-            if len(chunk) < size:
-                chunk = np.concatenate([chunk, np.zeros((size - len(chunk),) + chunk.shape[1:], chunk.dtype)])
-            outputs = self._run(chunk)
-            results.append([output[: min(size, count - start)] for output in outputs])
-        return [np.concatenate([result[index] for result in results]) for index in range(len(results[0]))]
+        small = self._small
+        # the outputs are copied into the result arrays at once: no extra copy in _run
+        return run_in_chunks(batch, self.batch_size, lambda chunk: self._run(chunk, copy=False),
+                             small.batch_size if small else None,
+                             (lambda chunk: small._run(chunk, copy=False)) if small else None, self._pads)
 
     def close(self):
         import gc
+
+        small, self._small = getattr(self, "_small", None), None
+        if small is not None:
+            small.close()
 
         with _QuietStderr():  # LiteRT logs when it releases the accelerator
             model, self.model = self.model, None
@@ -460,8 +535,10 @@ class CompiledModelBackend(Backend):
 def litert_accelerators() -> dict[str, typing.Any]:
     """Accelerator libraries of the installed LiteRT: {"version", "compiled_model", "gpu", "npu"}.
     gpu: "WebGPU", "Metal", "OpenCL" or None; npu: the vendor dispatch libraries of this platform (Intel
-    OpenVINO, Qualcomm, MediaTek, Google Tensor): {"name", "sdk_installed", "install"} (the
-    runtime SDK of the vendor is a separate package, "install" names it)."""
+    OpenVINO, Qualcomm, MediaTek, Google Tensor; Apple Core AI on a Mac with Apple silicon):
+    {"name", "sdk_installed", "install"} (the runtime SDK of the vendor is a separate package,
+    "install" names it; for Apple "sdk_installed" also needs macOS 27, "reason" says what is
+    missing)."""
     import importlib.metadata
     import importlib.util
     import pathlib
@@ -490,4 +567,10 @@ def litert_accelerators() -> dict[str, typing.Any]:
             if dispatch.is_dir() and any(dispatch.iterdir()):
                 installed = module is None or importlib.util.find_spec(module) is not None
                 npu.append({"name": name, "sdk_installed": installed, "install": install})
+    from . import _coreai
+
+    if _coreai.is_apple_silicon():  # the Neural Engine: Core AI runtime in its own package, macOS 27
+        state = _coreai.status()
+        npu.append({"name": _coreai.NAME, "sdk_installed": state["available"], "install": _coreai.INSTALL,
+                    "reason": state["reason"]})
     return {"version": version, "compiled_model": compiled_model_available(), "gpu": gpu, "npu": npu}
