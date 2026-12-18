@@ -38,4 +38,4 @@ runs:
         "$VENV_BIN/opennve" check "$GITHUB_WORKSPACE/examples/cameras.json" "$GITHUB_WORKSPACE/examples/frames.json" "$GITHUB_WORKSPACE/examples/agents.json" "$GITHUB_WORKSPACE/examples/workflows.json"
         cd "$GITHUB_WORKSPACE"
         # a test that hangs: after 5 minutes the tracebacks of all threads name it
-        "$VENV_BIN/pytest" -q -p no:cacheprovider -o faulthandler_timeout=300 tests
+        "$VENV_BIN/pytest" -v -p no:cacheprovider -o faulthandler_timeout=300 tests
