@@ -192,6 +192,33 @@ labeled recording (`opennve evaluate`). Thresholds below the configured one cann
 `output`) gets `tile_thresholds_<date>_<time>/` with `report.json` and `report.txt`;
 `opennve.analyze_tile_thresholds()` returns the report.
 
+## `opennve tile-filter train <workflows.json>`
+
+Trains the [`tile_filter` step](workflows.md#processing): a small network in front of the agent
+that drops the tiles in which the agent finds nothing. The command runs the workflow up to its
+agent on one or more recordings, notes per tile nine numbers from its events and whether the agent
+selected it, trains the network on 80 % of the blocks of each recording and chooses the threshold
+on the other 20 % so that at least `--recall` of the selected tiles are kept (default 0.995).
+
+```bash
+opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 data/b.h5 --output models/tile_filter.json
+```
+
+```
+  validation    31228 tiles,   1840 selected by the agent: the filter keeps  21.4 % of the tiles and  99.51 % of the selected (9 dropped)
+Model work with the filter: 21.4 % of the tiles (held-out blocks); min_events 17 would keep 88.0 % for the same recall.
+Saved: models/tile_filter.json
+Use it in the workflow, before the agent step: {"type": "tile_filter", "filter": "models/tile_filter.json"}
+```
+
+(the numbers are only an illustration). Use recordings with insects and with what usually causes
+events without them (wind in plants, noise, light changes); the more selected tiles, the better.
+The filter learns what the agent finds, not the truth: check the workflow with it on a labeled
+recording (`opennve evaluate`) and compare with `opennve benchmark`. Options: `--workflow`,
+`--recording` (default: the workflow's), `--output` (default `models/tile_filter.json` in the
+current folder; the printed step has the path relative to the workflows file), `--recall`, `--blocks` (per recording), `--cpus`, `--json`.
+`opennve.train_tile_filter()` returns the report.
+
 ## `opennve quantize <agents.json>`
 
 int8 TensorFlow Lite model of an agent's Keras model, calibrated (or with `--qat` trained) with

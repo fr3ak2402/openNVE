@@ -268,6 +268,21 @@ def _tile_thresholds(args) -> int:
     return 0
 
 
+def _tile_filter(args) -> int:
+    from .workflows import tile_filter_report, train_tile_filter
+
+    try:
+        report = train_tile_filter(args.workflows, args.workflow, recordings=args.recording or None,
+                                   output=args.output, recall=args.recall, blocks=args.blocks, cpus=args.cpus,
+                                   say=(lambda line: None) if args.json else print)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    report.pop("model", None)
+    print(json.dumps(report, indent=2, default=str) if args.json else "\n" + tile_filter_report(report))
+    return 0
+
+
 def _benchmark(args) -> int:
     from .agents import benchmark_agent, benchmark_report, load_agent_config
     from .frames import load_frame_config
@@ -812,6 +827,24 @@ def main(argv=None) -> int:
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_tile_thresholds)
+
+    command = commands.add_parser(
+        "tile-filter", help="train a small, fast filter that decides which tiles go to the agent's model",
+        epilog="example: opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 "
+               "data/b.h5 --output models/tile_filter.json",
+    )
+    command.add_argument("action", choices=("train",), help="train: learn the filter from the agent's results")
+    command.add_argument("workflows", help="workflow configuration file (workflows.json)")
+    command.add_argument("--workflow", help="workflow name (default: the default workflow)")
+    command.add_argument("--recording", nargs="+", help="recordings to learn from (default: the workflow's source)")
+    command.add_argument("--output", default="models/tile_filter.json",
+                         help="the filter (default models/tile_filter.json)")
+    command.add_argument("--recall", type=float, default=0.995,
+                         help="share of the tiles the agent selects that the filter must keep (default 0.995)")
+    command.add_argument("--blocks", type=int, help="only the first blocks of each recording")
+    command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_tile_filter)
 
     command = commands.add_parser(
         "quantize", help="int8 TensorFlow Lite model of an agent, calibrated with recordings (training data)",

@@ -17,8 +17,10 @@ from .benchmark import available_settings, benchmark_workflow, benchmark_workflo
 from .item import WorkItem
 from .steps import Step, StepContext, list_steps, register_step, sub_window, window_bounds
 from .thresholds import analyze_tile_thresholds, tile_thresholds_report
+from .tile_filter import TileFilter, tile_features, tile_filter_report, train_tile_filter
 
 __all__ = [
+    "TileFilter",
     "analyze_tile_thresholds",
     "available_settings",
     "benchmark_workflow",
@@ -30,7 +32,10 @@ __all__ = [
     "Workflow",
     "WorkflowConfig",
     "list_steps",
+    "tile_features",
+    "tile_filter_report",
     "tile_thresholds_report",
+    "train_tile_filter",
     "load_workflow",
     "load_workflow_config",
     "load_workflow_configs",

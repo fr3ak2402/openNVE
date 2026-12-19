@@ -19,6 +19,17 @@ steps, the tile threshold analysis.
   blocks the `require` step would drop and the windows left without tiles, with suggestions (the
   highest threshold that loses nothing, no block, or at most 1 % of the detections).
 
+### Tile filter
+
+- New workflow step `tile_filter`: a small learned filter in front of the agent drops tiles in
+  which the agent would find nothing. Nine numbers per tile from its events (count, active and
+  dense cells, concentration, clustering, spread, ON share) and a tiny network (9 → 16 → 1, numpy);
+  about 0.5 ms per frame of 100 tiles. Unlike a higher `min_events`, it keeps small insects with
+  few events and drops tiles of scattered noise.
+- `opennve tile-filter train workflows.json` (`opennve.train_tile_filter()`) trains it from what
+  the agent finds on one or more recordings and chooses the threshold on held-out blocks for a
+  recall target (default 99.5 % of the selected tiles); the report compares with `min_events`.
+
 ### Apple Neural Engine
 
 - Agents with `"device": "npu"` run on the Neural Engine of a Mac with Apple silicon and macOS

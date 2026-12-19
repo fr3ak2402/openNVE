@@ -149,6 +149,19 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 | `agent` | Agent name (from `agents`), an inline agent configuration, or a list |
 | `frame` | Frame configuration the agent uses (default: the agent's `frame` setting, or the only frame) |
 
+**`tile_filter`** – a small learned filter in front of the agent: drops tiles in which the agent would find nothing, so the model gets less work. Per tile it computes nine numbers from the events (how many, in how many 4 × 4 pixel cells, how concentrated in the densest cells, how clustered, how spread out, share of ON events) and scores them with a tiny neural network (9 → 16 → 1, numpy, about 5 µs per tile). Unlike a higher `min_events` it can keep a small insect with few events and drop a tile full of scattered noise. Train it with `opennve tile-filter train` (see the [command line](cli.md#opennve-tile-filter-train-workflowsjson)): it learns from what the agent finds, so check the workflow with it on a labeled recording (`opennve evaluate`).
+
+| Parameter | Default | Description |
+|---|---|---|
+| `filter` | – | The filter file (`.json`, from `opennve tile-filter train`; relative to the workflows file) |
+| `frame` | `null` | Frame configuration whose tiles are filtered (`null`: all) |
+| `threshold` | the file's | Score a tile needs to be kept, 0 .. 1; lower keeps more tiles (and more detections) |
+
+```json
+{"type": "tile_filter", "filter": "../models/tile_filter.json"},
+{"type": "agent", "agent": "unet", "batch_size": 64}
+```
+
 **`require`** – keeps only items in which an agent found something; drops the others.
 
 | Parameter | Default | Description |
