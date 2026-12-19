@@ -153,6 +153,72 @@ asking for help with the speed.
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
+## `opennve tile-thresholds <workflows.json>`
+
+How a higher tile threshold would change a workflow. A tile goes to the model only if it has at
+least `min_events` events (frame configuration, `"tiles": {"size": 80, "min_events": 1}`); a
+higher threshold sends fewer tiles to the model, but detections in the dropped tiles are lost.
+The command runs the workflow once up to its agent, notes every tile's event count and what the
+agent found in it, and computes for each threshold:
+
+```bash
+opennve tile-thresholds config/workflows.json --workflow insects --recording data/val_r_mixed_medium.h5
+opennve tile-thresholds config/workflows.json --thresholds 2,5,10,20 --blocks 200
+```
+
+Output (the numbers are only an illustration):
+
+```
+min_events     tiles model work   saved  selected lost  pixels lost  blocks lost  empty windows
+         1    156140     100.0%    0.0%      0   0.00%        0.00%            0              0
+        10     98113      62.8%   37.2%      3   0.04%        0.01%            0            112
+        ...
+Highest threshold with no block lost: min_events 10 (model work 62.8 %)
+```
+
+- **model work**: tiles that go to the model, compared with the configured threshold; the agent
+  step takes about as much less time.
+- **selected lost**: tiles in which the agent found something (selected predictions), below the
+  threshold; **pixels lost**: their target pixels.
+- **blocks lost**: blocks the workflow's `require` step kept and would drop (with its
+  `min_windows` and `min_pixels`).
+- **empty windows**: windows without any tile left: no model call at all.
+- Suggestions: the highest threshold that loses nothing, that loses no block, and that loses no
+  block and at most 1 % of the selected tiles.
+
+The numbers compare with what the model found, not with the truth: check a threshold with a
+labeled recording (`opennve evaluate`). Thresholds below the configured one cannot be computed
+(the model never saw those tiles); run with `"min_events": 1` to see all. `--output` (default
+`output`) gets `tile_thresholds_<date>_<time>/` with `report.json` and `report.txt`;
+`opennve.analyze_tile_thresholds()` returns the report.
+
+## `opennve tile-filter train <workflows.json>`
+
+Trains the [`tile_filter` step](workflows.md#processing): a small network in front of the agent
+that drops the tiles in which the agent finds nothing. The command runs the workflow up to its
+agent on one or more recordings, notes per tile nine numbers from its events and whether the agent
+selected it, trains the network on 80 % of the blocks of each recording and chooses the threshold
+on the other 20 % so that at least `--recall` of the selected tiles are kept (default 0.995).
+
+```bash
+opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 data/b.h5 --output models/tile_filter.json
+```
+
+```
+  validation    31228 tiles,   1840 selected by the agent: the filter keeps  21.4 % of the tiles and  99.51 % of the selected (9 dropped)
+Model work with the filter: 21.4 % of the tiles (held-out blocks); min_events 17 would keep 88.0 % for the same recall.
+Saved: models/tile_filter.json
+Use it in the workflow, before the agent step: {"type": "tile_filter", "filter": "models/tile_filter.json"}
+```
+
+(the numbers are only an illustration). Use recordings with insects and with what usually causes
+events without them (wind in plants, noise, light changes); the more selected tiles, the better.
+The filter learns what the agent finds, not the truth: check the workflow with it on a labeled
+recording (`opennve evaluate`) and compare with `opennve benchmark`. Options: `--workflow`,
+`--recording` (default: the workflow's), `--output` (default `models/tile_filter.json` in the
+current folder; the printed step has the path relative to the workflows file), `--recall`, `--blocks` (per recording), `--cpus`, `--json`.
+`opennve.train_tile_filter()` returns the report.
+
 ## `opennve quantize <agents.json>`
 
 int8 TensorFlow Lite model of an agent's Keras model, calibrated (or with `--qat` trained) with

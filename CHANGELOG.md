@@ -8,7 +8,27 @@ A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU /
 more threads and larger batches by default, so workflows run differently than with 1.x without a
 change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
 for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
-steps.
+steps, the tile threshold analysis.
+
+### Tile thresholds
+
+- `opennve tile-thresholds workflows.json` (`opennve.analyze_tile_thresholds()`): how a higher
+  tile threshold (`"min_events"`) would save model work and what it would lose. Runs the workflow
+  once up to its agent, notes every tile's event count and what the agent found, and computes for
+  each threshold the tiles left (the model's work), the selected tiles and target pixels lost, the
+  blocks the `require` step would drop and the windows left without tiles, with suggestions (the
+  highest threshold that loses nothing, no block, or at most 1 % of the detections).
+
+### Tile filter
+
+- New workflow step `tile_filter`: a small learned filter in front of the agent drops tiles in
+  which the agent would find nothing. Nine numbers per tile from its events (count, active and
+  dense cells, concentration, clustering, spread, ON share) and a tiny network (9 → 16 → 1, numpy);
+  about 0.5 ms per frame of 100 tiles. Unlike a higher `min_events`, it keeps small insects with
+  few events and drops tiles of scattered noise.
+- `opennve tile-filter train workflows.json` (`opennve.train_tile_filter()`) trains it from what
+  the agent finds on one or more recordings and chooses the threshold on held-out blocks for a
+  recall target (default 99.5 % of the selected tiles); the report compares with `min_events`.
 
 ### Apple Neural Engine
 
