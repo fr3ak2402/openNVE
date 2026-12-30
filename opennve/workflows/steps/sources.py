@@ -85,8 +85,9 @@ class RecordingSource(_Source):
     chunk_kb: .raw: bytes read at once (null: 1024 KB, or 16 KB with a speed, for smooth playback).
     dataset, time_unit, sort: HDF5 files (see opennve.open_hdf5).
     sample: only this many blocks per file, evenly spread over its whole length (null: all
-        blocks). HDF5 files jump to each block directly, so a sample of a long file is quick;
-        .raw files are decoded up to each block.
+        blocks). HDF5 files jump to each block directly, so a sample of a long file is quick (a
+        sensor size missing in the file is estimated from samples); .raw files are decoded up to
+        each block.
     """
 
     PARAMETERS = {
@@ -123,7 +124,7 @@ class RecordingSource(_Source):
             raise ValueError(f"step {self.TYPE}: no file matches {values}")
         return paths
 
-    def _open(self, path: pathlib.Path, config, chunk_events: typing.Optional[int] = None):
+    def _open(self, path: pathlib.Path, config, chunk_events: typing.Optional[int] = None, estimate_size: bool = False):
         from ...recordings.hdf5 import HDF5_SUFFIXES, is_hdf5, open_hdf5
         from ...recordings.raw import open_raw
 
@@ -137,6 +138,7 @@ class RecordingSource(_Source):
                 time_unit=self.params["time_unit"],
                 sort=bool(self.params["sort"]),
                 chunk_events=chunk_events or (20_000 if speed else 1_000_000),
+                estimate_size=estimate_size,
             )
         chunk_kb = self.params["chunk_kb"] or (16 if speed else 1024)
         return open_raw(path, config, speed=speed, chunk_bytes=chunk_kb * 1024)
@@ -177,7 +179,8 @@ class RecordingSource(_Source):
         count = int(self.params["sample"])
         index = 0
         for path in self.paths():
-            with self._open(path, config, chunk_events=50_000) as recording:
+            # a file without width / height: estimate them from samples instead of reading all of it
+            with self._open(path, config, chunk_events=50_000, estimate_size=True) as recording:
                 duration_ms = block_ms or (None if recording.window_config is not None else 40)
                 first, last = recording.time_range()
                 length = (duration_ms or 40) * 1000
