@@ -132,6 +132,8 @@ from .networks import (
     inspect_network,
     network_report,
     transfer_weights,
+    train_network,
+    train_report,
 )
 # usage of CPU, GPU and RAM (benchmarks)
 from .monitor import UsageMonitor, usage_text
@@ -295,6 +297,8 @@ __all__ = [
     "register_lambda",
     "register_weight_transfer",
     "transfer_weights",
+    "train_network",
+    "train_report",
     "inspect_network",
     "network_report",
     "representative_dataset",

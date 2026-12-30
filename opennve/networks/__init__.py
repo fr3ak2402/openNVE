@@ -31,6 +31,7 @@ from .registry import (
 )
 from .inspect import NetworkView, inspect_network, network_report
 from .transfer import TransferReport, read_weights, transfer_weights
+from .train import train_network, train_report
 
 __all__ = [
     "NeuralEngine",
@@ -57,5 +58,7 @@ __all__ = [
     "read_weights",
     "register_lambda",
     "transfer_weights",
+    "train_network",
+    "train_report",
     "unregister_lambda",
 ]

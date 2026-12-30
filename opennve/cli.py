@@ -324,6 +324,68 @@ def _benchmark(args) -> int:
     return 0
 
 
+def _train(args) -> int:
+    import glob
+
+    from .agents import load_agent_config
+    from .frames import load_frame_config
+    from .networks.train import train_network, train_report
+
+    config = load_agent_config(args.agents, args.agent)
+    if config.frame is None and not args.frame:
+        print("the agent has no \"frame\": give the frame configuration with --frame", file=sys.stderr)
+        return 2
+    recordings = []
+    for pattern in args.data:
+        matches = sorted(glob.glob(pattern, recursive=True))
+        recordings.extend(matches or [pattern])
+    missing = [path for path in recordings if not os.path.exists(path)]
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    options = {}
+    for item in args.set or []:
+        key, separator, value = item.partition("=")
+        if not separator:
+            print(f"--set expects key=value, not {item!r}", file=sys.stderr)
+            return 2
+        try:
+            options[key] = json.loads(value)
+        except ValueError:
+            options[key] = value
+    labels = [int(value) for value in args.labels.split(",") if value.strip()] if args.labels else []
+    if args.target != "teacher" and not labels:
+        print("--labels: the labels of the objects in the recordings, for instance 1 or 2", file=sys.stderr)
+        return 2
+    frame_config = load_frame_config(args.frames, args.frame or config.frame)
+    output = args.output or os.path.join(os.path.dirname(os.fspath(config.model_path)), "small_unet")
+    progress = None if args.json else (lambda message: print(message, flush=True))
+    try:
+        report = train_network(
+            config, recordings, frame_config, output, teacher=args.teacher, target=args.target, labels=labels,
+            target_class=args.target_class, network=args.network, options=options, tiles=args.tiles,
+            target_share=args.target_share, epochs=args.epochs, batch_size=args.batch_size,
+            learning_rate=args.learning_rate, target_weight=args.target_weight, window_ms=args.window_ms,
+            width=args.width, height=args.height, int8=not args.no_int8, seed=args.seed,
+            say=progress or (lambda message: None),
+        )
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    print("\n" + train_report(report))
+    chosen = report["files"]["int8"] or report["files"]["tflite"]
+    try:
+        model = os.path.relpath(chosen, pathlib.Path(args.agents).resolve().parent)
+    except ValueError:
+        model = chosen
+    print(f"\nagent with the new model: \"model\": \"{pathlib.Path(model).as_posix()}\" "
+          f"(or the float32 / float16 file; opennve benchmark compares them)")
+    return 0
+
+
 def _quantize(args) -> int:
     import glob
 
@@ -875,6 +937,46 @@ def main(argv=None) -> int:
     command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_tile_filter)
+
+    command = commands.add_parser(
+        "train", help="train a new, smaller network (Small_UNet) for an agent from labeled recordings and / or "
+                      "its larger network",
+        epilog="example: opennve train config/agents.json --agent unet --frames config/frames.json "
+               "--data \"/data/train/*.h5\" --labels 1 --teacher models/unet_trained.keras --output models/small_unet",
+    )
+    command.add_argument("agents", help="agent configuration file (agents.json): the new network is made for this "
+                                        "agent (frame, preprocessing, classes)")
+    command.add_argument("--agent", help="agent name (default: the first)")
+    command.add_argument("--data", nargs="+", required=True, help="HDF5 recordings with labels (globs allowed)")
+    command.add_argument("--frames", required=True, help="frame configuration file (frames.json)")
+    command.add_argument("--frame", help="frame configuration name (default: the agent's \"frame\")")
+    command.add_argument("--teacher", help="the larger network (.keras / .h5), for instance the original of the agent")
+    command.add_argument("--target", choices=("both", "labels", "teacher"),
+                         help="what the network learns: both = labels for the target class, the teacher for the "
+                              "others (default with --teacher); labels; teacher = distillation only")
+    command.add_argument("--labels", help="labels of the objects in the recordings, comma separated, for instance 1")
+    command.add_argument("--target-class", type=int,
+                         help="class of the network for the labeled objects (default: the agent's first target class)")
+    command.add_argument("--network", default="Small_UNet", help="architecture (default Small_UNet; also UNet or one registered with opennve.register_network)")
+    command.add_argument("--set", action="append", metavar="KEY=VALUE",
+                         help="network option, for instance --set filters=16 --set depth=3 --set kernel_size=3")
+    command.add_argument("--tiles", type=int, default=60_000, help="training tiles (default 60000; 10 %% held out)")
+    command.add_argument("--target-share", type=float, default=0.5,
+                         help="share of the tiles with target labels (default 0.5)")
+    command.add_argument("--epochs", type=int, default=10, help="passes over the tiles (default 10)")
+    command.add_argument("--batch-size", type=int, default=64, help="tiles per training step (default 64)")
+    command.add_argument("--learning-rate", type=float, default=1e-3, help="start learning rate (default 1e-3, cosine decay)")
+    command.add_argument("--target-weight", type=float, default=5.0,
+                         help="weight of target-class pixels in the loss (default 5)")
+    command.add_argument("--window-ms", type=float, default=40.0, help="window length in ms (default 40)")
+    command.add_argument("--width", type=int, help="sensor width if the HDF5 file does not store it (else estimated)")
+    command.add_argument("--height", type=int, help="sensor height if the HDF5 file does not store it (else estimated)")
+    command.add_argument("--output", help="files <output>.keras / .tflite / _float16.tflite / _int8.tflite "
+                                          "(default: small_unet next to the agent's model)")
+    command.add_argument("--no-int8", action="store_true", help="no int8 model")
+    command.add_argument("--seed", type=int, default=0, help="random seed (default 0)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_train)
 
     command = commands.add_parser(
         "quantize", help="int8 TensorFlow Lite model of an agent, calibrated with recordings (training data)",

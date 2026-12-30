@@ -1,0 +1,108 @@
+"""Small_UNet and opennve train: the architecture, the training targets, a whole training run."""
+
+import contextlib
+import io
+import json
+import shutil
+
+import numpy as np
+import pytest
+
+from opennve.networks import train as training
+
+DATA = __import__("pathlib").Path(__file__).parent / "data"
+
+
+def test_training_targets():
+    masks = np.zeros((1, 2, 2), bool)
+    masks[0, 0, 0] = True  # labeled insect pixel
+    teacher = np.array([[[[0.2, 0.3, 0.5], [0.1, 0.1, 0.8]], [[0.9, 0.1, 0.0], [0.0, 0.0, 1.0]]]], np.float32)
+    both = training.training_targets(masks, teacher, 3, 2, "both", "softmax").astype(np.float32)
+    assert np.allclose(both[0, 0, 0], [0, 0, 1])  # the label decides: insect
+    assert np.allclose(both[0, 0, 1], [0.5, 0.5, 0], atol=1e-3)  # the teacher's insect share goes to the others
+    assert np.allclose(both[0, 1, 0], [0.9, 0.1, 0], atol=1e-3)
+    assert np.allclose(both[0, 1, 1], [1, 0, 0])  # the teacher was sure of an insect the labels do not have
+    labels = training.training_targets(masks, None, 3, 2, "labels", "softmax").astype(np.float32)
+    assert np.allclose(labels[0, 0, 0], [0, 0, 1]) and np.allclose(labels[0, 1, 1], [1, 0, 0])
+    sigmoid = training.training_targets(masks, teacher, 3, 2, "both", "sigmoid").astype(np.float32)
+    assert sigmoid[0, 0, 0, 2] == 1 and sigmoid[0, 0, 1, 2] == 0 and np.isclose(sigmoid[0, 0, 1, 0], 0.1, atol=1e-3)
+    assert np.array_equal(training.training_targets(masks, teacher, 3, 2, "teacher", "softmax"),
+                          teacher.astype(np.float16))
+
+
+def test_output_kind():
+    assert training._output_kind(np.array([[0.2, 0.8], [0.5, 0.5]])) == "softmax"
+    assert training._output_kind(np.array([[0.2, 0.9], [0.5, 0.1]])) == "sigmoid"
+    assert training._output_kind(np.array([[-2.0, 3.0]])) == "logits"
+
+
+def test_small_unet():
+    pytest.importorskip("tensorflow")
+    import opennve
+    from opennve.networks.small_unet import tflite_multiply_adds
+
+    assert "Small_UNet" in opennve.list_networks()
+    with contextlib.redirect_stdout(io.StringIO()):
+        network = opennve.Network.build("Small_UNet", {"number_of_classes": 3})
+    assert network.model.output_shape == (None, 80, 80, 3)
+    assert network.model.predict(np.zeros((2, 80, 80, 2), np.float32), verbose=0).shape == (2, 80, 80, 3)
+    with pytest.raises(ValueError, match="divisible"):
+        opennve.Network.build("Small_UNet", {"number_of_classes": 3, "tile_height": 20, "tile_width": 20})
+    with pytest.raises(ValueError, match="unknown Small_UNet option"):
+        opennve.Network.build("Small_UNet", {"number_of_classes": 3}, layers=3)
+    pytest.importorskip("ai_edge_litert")
+    path = __import__("pathlib").Path(__import__("tempfile").mkdtemp())
+    with contextlib.redirect_stdout(io.StringIO()):
+        small = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "s.tflite")
+        unet = opennve.Network.build("UNet", {"number_of_classes": 3}, filters_orig=32, layer_depth=4,
+                                     kernel_size=4).to_tflite(path / "u.tflite")
+    small_work, unet_work = tflite_multiply_adds(small.read_bytes()), tflite_multiply_adds(unet.read_bytes())
+    assert 50e6 < small_work < 65e6 and unet_work > 20 * small_work  # 57 M and 1528 M
+
+
+def test_train_from_labels_and_teacher(tmp_path):
+    pytest.importorskip("tensorflow")
+    pytest.importorskip("h5py")
+    pytest.importorskip("ai_edge_litert")
+    import opennve
+    from opennve.cli import main
+
+    from test_tile_filter import _labeled_recording
+
+    for name in ("config", "models", "data"):
+        (tmp_path / name).mkdir()
+    for seed in range(2):
+        _labeled_recording(tmp_path / "data" / f"r{seed}.h5", seed, seconds=4)
+    shutil.copy(DATA / "agent_unet.tflite", tmp_path / "models" / "agent.tflite")
+    (tmp_path / "config" / "frames.json").write_text(json.dumps(
+        {"frames": [{"name": "t16", "mode": "binary", "tiles": {"size": 16, "min_events": 1}}]}))
+    (tmp_path / "config" / "agents.json").write_text(json.dumps({"agents": [{
+        "name": "unet", "model": "../models/agent.tflite", "frame": "t16",
+        "prediction": {"task": "segmentation", "activation": "softmax", "target_classes": [2]}}]}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        opennve.Network.build("UNet", {"number_of_classes": 3, "tile_height": 16, "tile_width": 16}, layer_depth=2,
+                              final_activation="softmax").save(tmp_path / "models" / "teacher.keras")
+    lines = []
+    from opennve.agents import load_agent_config
+    from opennve.frames import load_frame_config
+
+    config = load_agent_config(tmp_path / "config" / "agents.json", "unet")
+    report = opennve.train_network(
+        config, sorted((tmp_path / "data").glob("*.h5")), load_frame_config(tmp_path / "config" / "frames.json", "t16"),
+        tmp_path / "models" / "small", teacher=tmp_path / "models" / "teacher.keras", labels=[2], tiles=600,
+        epochs=2, options={"filters": 8, "depth": 2}, say=lines.append)
+    assert report["target"] == "both" and report["target_class"] == 2 and report["classes"] == 3
+    assert report["target_tiles"] == 300 and len(report["history"]) == 2 and report["best"]["epoch"] in (1, 2)
+    assert report["teacher_output"] == "softmax" and report["options"]["final_activation"] == "softmax"
+    for name in ("keras", "tflite", "float16", "int8"):
+        assert __import__("pathlib").Path(report["files"][name]).exists()
+    assert "IoU labels" in opennve.train_report(report)
+    # the new model works as the agent's model
+    data = json.loads((tmp_path / "config" / "agents.json").read_text())
+    data["agents"][0]["model"] = "../models/small_int8.tflite"
+    (tmp_path / "config" / "agents.json").write_text(json.dumps(data))
+    agent = opennve.Agent(load_agent_config(tmp_path / "config" / "agents.json", "unet"))
+    assert np.asarray(agent.predict_batch(np.zeros((4, 16, 16, 2), np.float32))[0]).shape == (4, 16, 16, 3)
+    # command line: labels are needed without --target teacher
+    assert main(["train", str(tmp_path / "config" / "agents.json"), "--frames", str(tmp_path / "config" / "frames.json"),
+                 "--data", str(tmp_path / "data" / "r0.h5")]) == 2

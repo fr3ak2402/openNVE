@@ -19,6 +19,19 @@ steps, the tile threshold analysis.
   blocks the `require` step would drop and the windows left without tiles, with suggestions (the
   highest threshold that loses nothing, no block, or at most 1 % of the detections).
 
+### Small_UNet and opennve train
+
+- New architecture **`Small_UNet`** (`Network.build("Small_UNet", ...)`): a small U-Net of standard
+  Keras layers (16 filters, 3 levels, 3 × 3 convolutions by default; with 8 filters 57 M
+  multiply-adds per 80 × 80 tile, against 1528 M of a UNet with 32 / 4 / 4 × 4).
+- **`opennve train`** (`opennve.train_network()`): trains a new network for an agent from
+  labeled HDF5 recordings (tiles of random windows, also of files of hundreds of GB) and / or a
+  larger teacher network: the labels decide the target class, the teacher the other classes
+  (`--target both`), or labels / teacher alone. Checks every epoch on held-out tiles against the
+  labels and the teacher, keeps the best, and writes `.keras`, `.tflite`, `_float16.tflite` and
+  `_int8.tflite`; the report compares the multiply-adds with the agent's model.
+- `tflite_multiply_adds()` (`opennve.networks.small_unet`): the computation of a `.tflite` model.
+
 ### GPUs that cannot work
 
 - Before the first GPU agent openNVE runs a tiny model on the GPU in a child process, once per

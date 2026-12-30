@@ -63,6 +63,29 @@ network = opennve.Network.build(
 
 The layers `UNet`, `UNetConvBlock` and `UNetDeconvBlock` are in `opennve.networks.unet`. They are Keras serializable; models saved with these classes from your own project (registered as `Custom>UNet`, ...) load with openNVE without further changes.
 
+### `Small_UNet`
+
+A small U-Net for slow CPUs (Raspberry Pi) and edge accelerators: per level two 3 × 3 convolutions with batch normalization and ReLU, max pooling, a bottleneck, and decoder levels with a 2 × 2 transposed convolution and skip connections, then a 1 × 1 convolution with one channel per class. Only standard Keras layers: the model loads without custom objects, converts well to int8 and suits Hailo and the Kria DPU. The tile size must be divisible by `2 ** depth` (80 × 80 with 3 levels: yes).
+
+```python
+network = opennve.Network.build(
+    "Small_UNet", parameters,
+    filters=16, depth=3, kernel_size=3, batch_norm=True, final_activation="sigmoid", max_filters=256,  # defaults
+)
+```
+
+How much less it computes depends on the network it replaces (multiply-adds per 80 × 80 tile):
+
+| Network | Multiply-adds |
+|---|---|
+| `UNet` 32 filters / 4 levels / 4 × 4 | 1528 M |
+| `UNet` 16 / 4 / 3 × 3 (the defaults of `Network.build("UNet")`) | 216 M |
+| `Small_UNet` 16 / 3 / 3 × 3 (defaults) | 226 M |
+| `Small_UNet` 12 / 3 / 3 × 3 | 127 M |
+| `Small_UNet` 8 / 3 / 3 × 3 | 57 M |
+
+`opennve train` prints both numbers for your agent. Train it with [`opennve train`](#training-a-smaller-network-opennve-train).
+
 ### Adding an architecture
 
 ```python
@@ -275,6 +298,24 @@ float network on the CPU, times three per epoch; a GPU (TensorFlow with CUDA) is
 int8 model runs like every `.tflite` (`"model": "models/unet_int8.tflite"`), and
 `opennve benchmark` compares it with the float model. In Python:
 `opennve.quantize_agent(config, recordings, frame_config, output, qat=True, epochs=10)`.
+
+## Training a smaller network: `opennve train`
+
+Trains a new network (default `Small_UNet`) for an agent, so that it can replace the agent's model: the same tiles, preprocessing, classes and target class. The training tiles come from time windows at random places of HDF5 recordings (a 300 GB file needs only the windows that are used); per tile the pixels with events of the target labels (`--labels`) are noted. What the network learns (`--target`):
+
+- **`both`** (default with `--teacher`): where the labels mark the object, the pixel is the agent's target class (for instance 2 = insect); where they do not, it is not, whatever the teacher says. The other classes (for instance noise, which the labels of a foreground set do not have) come from the teacher, the larger network (the original `.keras` of the agent).
+- **`labels`**: target class where labeled, class 0 elsewhere.
+- **`teacher`**: the teacher's outputs only (distillation; no labels needed).
+
+```bash
+opennve train config/agents.json --agent prototyp_float16 --frames config/frames.json \
+  --data "/Volumes/Dock/DVS Data/StereoInsect_FG-Seg/left/synthetic_data.h5" --labels 1 \
+  --teacher models/unet_trained.keras --output models/small_unet
+```
+
+Half of the tiles contain target labels (`--target-share`), target pixels count 5 times in the loss (`--target-weight`), 10 % of the tiles are held out: after every epoch the network is checked there, against the labels (IoU of the target class, labeled tiles found, tiles without labels marked) and against the teacher; the best epoch is kept. The teacher's own scores on the same tiles are shown for comparison. Defaults: 60 000 tiles, 10 epochs, batch 64, learning rate 1e-3 (cosine decay). The network options go with `--set` (`--set filters=8 --set depth=3`), another architecture with `--network`.
+
+The result: `<output>.keras`, `<output>.tflite` (float32), `<output>_float16.tflite` (half the size; on a CPU computed in float32 as well) and `<output>_int8.tflite` (int8 weights and activations, float inputs and outputs; usually the fastest on ARM CPUs). The report also gives the multiply-adds per tile of the new network and of the agent's model. Put one of the files as `"model"` of the agent (or of a copy of it) and compare on the target computer with `opennve benchmark` / `benchmark-workflow`; check the detections with `opennve evaluate` on a labeled recording. Needs TensorFlow (`pip install "opennve[tensorflow]"`); a Mac with Apple silicon trains a Small_UNet on 60 000 tiles in minutes.
 
 ## Models for Hailo and Kria: `opennve compile`
 

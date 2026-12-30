@@ -248,6 +248,14 @@ workflow with the filter on a labeled recording (`opennve evaluate`) and compare
 `models/tile_filter.json` in the current folder; the printed step has the path relative to the
 workflows file), `--cpus`, `--json`. `opennve.train_tile_filter()` returns the report.
 
+## `opennve train <agents.json>`
+
+Trains a new, smaller network (default `Small_UNet`) for an agent from labeled HDF5 recordings and / or its larger network (the teacher), and writes it as `.keras`, `.tflite`, `_float16.tflite` and `_int8.tflite`. See [Training a smaller network](networks.md#training-a-smaller-network-opennve-train).
+
+```sh
+opennve train config/agents.json --agent prototyp_float16 --frames config/frames.json --data "data/train/*.h5" --labels 1 --teacher models/unet_trained.keras --output models/small_unet
+```
+
 ## `opennve quantize <agents.json>`
 
 int8 TensorFlow Lite model of an agent's Keras model, calibrated (or with `--qat` trained) with

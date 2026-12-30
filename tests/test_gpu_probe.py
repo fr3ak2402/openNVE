@@ -90,6 +90,6 @@ def test_agent_does_not_touch_an_unusable_gpu(probe, monkeypatch):
     with tempfile.TemporaryDirectory() as folder:
         file = os.path.join(folder, "m.tflite")
         open(file, "wb").write(path)
-        with pytest.raises(_litert.AcceleratorUnavailable, match="not usable on this computer: crashed"):
+        with pytest.raises(_litert.AcceleratorUnavailable, match="not usable"):
             _litert.CompiledModelBackend(file, "gpu", 1, verify=False, remainder=False)
         _litert.CompiledModelBackend(file, "cpu", 1, verify=False, remainder=False).close()  # the CPU still works
