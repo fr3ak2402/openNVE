@@ -129,6 +129,38 @@ def test_train_from_labels_and_teacher(tmp_path):
     (tmp_path / "config" / "agents.json").write_text(json.dumps(data))
     agent = opennve.Agent(load_agent_config(tmp_path / "config" / "agents.json", "unet"))
     assert np.asarray(agent.predict_batch(np.zeros((4, 16, 16, 2), np.float32))[0]).shape == (4, 16, 16, 3)
+    # a Small_MNet trains the same way
+    mnet = opennve.train_network(
+        config, sorted((tmp_path / "data").glob("*.h5")), load_frame_config(tmp_path / "config" / "frames.json", "t16"),
+        tmp_path / "models" / "mnet", teacher=tmp_path / "models" / "teacher.keras", labels=[2], tiles=300,
+        epochs=1, network="Small_MNet", options={"filters": 8, "depth": 2}, int8=True)
+    assert mnet["network"] == "Small_MNet" and __import__("pathlib").Path(mnet["files"]["int8"]).exists()
     # command line: labels are needed without --target teacher
     assert main(["train", str(tmp_path / "config" / "agents.json"), "--frames", str(tmp_path / "config" / "frames.json"),
                  "--data", str(tmp_path / "data" / "r0.h5")]) == 2
+
+
+def test_small_mnet():
+    pytest.importorskip("tensorflow")
+    import opennve
+
+    assert "Small_MNet" in opennve.list_networks()
+    with contextlib.redirect_stdout(io.StringIO()):
+        network = opennve.Network.build("Small_MNet", {"number_of_classes": 3})
+        transpose = opennve.Network.build("Small_MNet", {"number_of_classes": 3}, filters=8, upsample="transpose", blocks=1)
+    assert network.model.output_shape == (None, 80, 80, 3) and transpose.model.output_shape == (None, 80, 80, 3)
+    kinds = {type(layer).__name__ for layer in network.model.layers}
+    assert {"DepthwiseConv2D", "UpSampling2D"} <= kinds and "Conv2DTranspose" not in kinds
+    assert "Conv2DTranspose" in {type(layer).__name__ for layer in transpose.model.layers}
+    with pytest.raises(ValueError, match="upsample"):
+        opennve.Network.build("Small_MNet", {"number_of_classes": 3}, upsample="nearest")
+    with pytest.raises(ValueError, match="divisible"):
+        opennve.Network.build("Small_MNet", {"number_of_classes": 3, "tile_height": 20, "tile_width": 20})
+    pytest.importorskip("ai_edge_litert")
+    from opennve.networks.small_unet import tflite_multiply_adds
+
+    path = __import__("pathlib").Path(__import__("tempfile").mkdtemp())
+    with contextlib.redirect_stdout(io.StringIO()):
+        small = opennve.Network.build("Small_MNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "m.tflite")
+        unet = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "u.tflite")
+    assert tflite_multiply_adds(small.read_bytes()) < tflite_multiply_adds(unet.read_bytes()) / 3

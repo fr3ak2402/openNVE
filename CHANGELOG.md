@@ -30,6 +30,10 @@ steps, the tile threshold analysis.
   (`--target both`), or labels / teacher alone. Checks every epoch on held-out tiles against the
   labels and the teacher, keeps the best, and writes `.keras`, `.tflite`, `_float16.tflite` and
   `_int8.tflite`; the report compares the multiply-adds with the agent's model.
+- New architecture **`Small_MNet`**: the layout of the Small_UNet with MobileNet-style depthwise
+  separable convolutions (ReLU6, bilinear upsampling by default); with 12 filters 27 M multiply-adds
+  per 80 × 80 tile, about twice the filters of a Small_UNet for the same computation
+  (`opennve train --network Small_MNet`).
 - `tflite_multiply_adds()` (`opennve.networks.small_unet`): the computation of a `.tflite` model.
 - Against false alarms: `--hard-negatives` (default 0.5: half of the tiles without an object are
   the busiest of their window), `--tile-weight` (default 1: a loss per tile on its highest target

@@ -86,6 +86,27 @@ How much less it computes depends on the network it replaces (multiply-adds per 
 
 `opennve train` prints both numbers for your agent. Train it with [`opennve train`](#training-a-smaller-network-opennve-train).
 
+### `Small_MNet`
+
+The layout of the `Small_UNet` with MobileNet-style convolutions: after a first full 3 × 3 convolution (the input has only 2 channels), every 3 × 3 convolution is split into a 3 × 3 depthwise convolution (one filter per channel) and a 1 × 1 pointwise convolution that mixes the channels, each with batch normalization and ReLU6 (int8 friendly). The decoder upsamples bilinearly with a 1 × 1 convolution (`upsample="bilinear"`, default) or with a 2 × 2 transposed convolution (`"transpose"`). For the same computation it keeps about twice the filters of a `Small_UNet`.
+
+```python
+network = opennve.Network.build(
+    "Small_MNet", parameters,
+    filters=16, depth=3, kernel_size=3, blocks=2, upsample="bilinear", batch_norm=True,
+    final_activation="sigmoid", max_filters=256,  # defaults
+)
+```
+
+| Network (80 × 80 tiles) | Multiply-adds | Weights | One CPU thread, float32, x86 (relative) |
+|---|---|---|---|
+| `Small_UNet` 8 filters | 57 M | 122 000 | 1.0 |
+| `Small_MNet` 16 filters | 45 M | 72 000 | 0.65 |
+| `Small_MNet` 12 filters | 27 M | 43 000 | 0.52 |
+| `Small_MNet` 8 filters | 14 M | 21 000 | 0.34 |
+
+Depthwise convolutions use a CPU less well per multiply-add than full ones, so the time falls less than the multiply-adds; measure on the target computer (int8 on ARM can behave differently). `blocks=1` (one separable convolution per level) makes it smaller still. Train it with `opennve train --network Small_MNet`.
+
 ### Adding an architecture
 
 ```python
