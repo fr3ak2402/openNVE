@@ -189,7 +189,9 @@ def _system(args) -> int:
             print(f"  {label if number == 0 else '':<22}{line}")
     litert = info.get("litert") or {}
     if litert.get("version"):
-        parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
+        from .workflows.benchmark import _gpu_text
+
+        parts = [_gpu_text(litert)]
         for npu in litert.get("npu", []):
             parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else
                                                  f" ({npu.get('reason') or 'needs pip install ' + npu['install']})"))
@@ -251,6 +253,42 @@ def _benchmark_workflow(args) -> int:
         return 2
     if args.json:
         print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
+def _tile_thresholds(args) -> int:
+    from .workflows import analyze_tile_thresholds, tile_thresholds_report
+
+    try:
+        report = analyze_tile_thresholds(args.workflows, args.workflow, recording=args.recording,
+                                         thresholds=args.thresholds, blocks=args.blocks, cpus=args.cpus,
+                                         output=args.output, say=(lambda line: None) if args.json else print)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, default=str) if args.json else "\n" + tile_thresholds_report(report))
+    return 0
+
+
+def _tile_filter(args) -> int:
+    from .workflows import tile_filter_report, train_tile_filter
+
+    try:
+        targets = [int(value) for value in args.labels.split(",") if value.strip()] if args.labels else [2]
+        validation_targets = ([int(value) for value in args.validation_labels.split(",") if value.strip()]
+                              if args.validation_labels else None)
+        report = train_tile_filter(args.workflows, args.workflow, recordings=args.recording or None,
+                                   output=args.output, recall=args.recall, blocks=args.blocks, cpus=args.cpus,
+                                   target=args.target, targets=targets, min_label_events=args.min_label_events,
+                                   sample=args.sample, files=args.files,
+                                   validation_recordings=args.validation_recording or None,
+                                   validation_targets=validation_targets,
+                                   say=(lambda line: None) if args.json else print)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    report.pop("model", None)
+    print(json.dumps(report, indent=2, default=str) if args.json else "\n" + tile_filter_report(report))
     return 0
 
 
@@ -783,6 +821,60 @@ def main(argv=None) -> int:
     command.add_argument("--output", default="output", help="folder for the results (default output)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_benchmark_workflow)
+
+    command = commands.add_parser(
+        "tile-thresholds", help="how a higher tile threshold (min_events) would save model work and what it would lose",
+        epilog="example: opennve tile-thresholds config/workflows.json --workflow insects --recording data/val.h5",
+    )
+    command.add_argument("workflows", help="workflow configuration file (workflows.json)")
+    command.add_argument("--workflow", help="workflow name (default: the default workflow)")
+    command.add_argument("--recording", help="recording instead of the path of the first step")
+    command.add_argument("--thresholds", type=_batch_sizes, metavar="N[,N...]",
+                         help="min_events values to compare (default: 1 to the event counts that occur)")
+    command.add_argument("--blocks", type=int, help="only the first blocks of the source")
+    command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
+    command.add_argument("--output", default="output", help="folder for the results (default output)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_tile_thresholds)
+
+    command = commands.add_parser(
+        "tile-filter", help="train a small, fast filter that decides which tiles go to the agent's model",
+        epilog="examples: opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 "
+               "data/b.h5 --output models/tile_filter.json\n"
+               "  opennve tile-filter train config/workflows.json --target labels --recording 'data/train/**/*.h5' "
+               "--files 200 --sample 100 --validation-recording data/val_r_mixed_medium.h5",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    command.add_argument("action", choices=("train",), help="train: learn the filter from the agent's results")
+    command.add_argument("workflows", help="workflow configuration file (workflows.json)")
+    command.add_argument("--workflow", help="workflow name (default: the default workflow)")
+    command.add_argument("--recording", nargs="+", action="extend",
+                         help="recordings to learn from: files, folders or glob patterns in quotes, for instance "
+                              "'data/train/**/*.h5' (default: the workflow's source)")
+    command.add_argument("--target", choices=("agent", "labels"), default="agent",
+                         help="what the filter learns to keep: agent = the tiles the agent selects (runs the model); "
+                              "labels = tiles with labeled target events (no model; needs the label column l)")
+    command.add_argument("--labels", help="labels that are targets with --target labels, comma separated (default 2)")
+    command.add_argument("--validation-labels",
+                         help="target labels of the validation recordings if they are coded differently, comma "
+                              "separated (default: --labels)")
+    command.add_argument("--min-label-events", type=int, default=1,
+                         help="target events a tile needs to count as a target with --target labels (default 1)")
+    command.add_argument("--files", type=int, help="a random choice of this many recordings (the same every time)")
+    command.add_argument("--sample", type=int,
+                         help="only this many blocks per recording, spread over its whole length (HDF5 files jump "
+                              "there directly)")
+    command.add_argument("--validation-recording", nargs="+", action="extend",
+                         help="recordings not used in training: the workflow runs there with its agent and the "
+                              "threshold is chosen there (default: the last 20 %% of the blocks of each recording)")
+    command.add_argument("--output", default="models/tile_filter.json",
+                         help="the filter (default models/tile_filter.json)")
+    command.add_argument("--recall", type=float, default=0.995,
+                         help="share of the tiles the agent selects that the filter must keep (default 0.995)")
+    command.add_argument("--blocks", type=int, help="only the first blocks of each recording")
+    command.add_argument("--cpus", type=int, help="CPU cores to use (default: all)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_tile_filter)
 
     command = commands.add_parser(
         "quantize", help="int8 TensorFlow Lite model of an agent, calibrated with recordings (training data)",

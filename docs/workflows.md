@@ -113,6 +113,7 @@ A step can drop an item (`require`, or a function that returns `None`); the next
 | `max_blocks` | `null` | Stop after this many blocks |
 | `chunk_kb` | `null` | `.raw`: bytes read at once (1024 KB; 16 KB with a `speed`, for smooth playback) |
 | `dataset`, `time_unit`, `sort` | `null`, `"auto"`, `false` | HDF5: dataset with the events, unit of the time stamps, sort by time (see [HDF5 files](hdf5-files.md)) |
+| `sample` | `null` | Only this many blocks per file, evenly spread over its whole length: a quick look at long recordings. HDF5 files jump to each block directly; `.raw` files are decoded up to it |
 
 Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the output field `l`, in the written events.
 
@@ -148,6 +149,19 @@ Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the
 |---|---|
 | `agent` | Agent name (from `agents`), an inline agent configuration, or a list |
 | `frame` | Frame configuration the agent uses (default: the agent's `frame` setting, or the only frame) |
+
+**`tile_filter`** – a small learned filter in front of the agent: drops tiles in which the agent would find nothing, so the model gets less work. Per tile it computes nine numbers from the events (how many, in how many 4 × 4 pixel cells, how concentrated in the densest cells, how clustered, how spread out, share of ON events) and scores them with a tiny neural network (9 → 16 → 1, numpy, about 5 µs per tile). Unlike a higher `min_events` it can keep a small insect with few events and drop a tile full of scattered noise. Train it with `opennve tile-filter train` (see the [command line](cli.md#opennve-tile-filter-train-workflowsjson)): it learns from what the agent finds, so check the workflow with it on a labeled recording (`opennve evaluate`).
+
+| Parameter | Default | Description |
+|---|---|---|
+| `filter` | – | The filter file (`.json`, from `opennve tile-filter train`; relative to the workflows file) |
+| `frame` | `null` | Frame configuration whose tiles are filtered (`null`: all) |
+| `threshold` | the file's | Score a tile needs to be kept, 0 .. 1; lower keeps more tiles (and more detections) |
+
+```json
+{"type": "tile_filter", "filter": "../models/tile_filter.json"},
+{"type": "agent", "agent": "unet", "batch_size": 64}
+```
 
 **`require`** – keeps only items in which an agent found something; drops the others.
 

@@ -434,6 +434,17 @@ the model on the DPU.
 
 ## Limits
 
+- **A GPU that cannot work:** on some boards LiteRT offers a GPU (its WebGPU library is installed)
+  that ends the program when it is tried instead of raising an error, for instance on an AMD Kria
+  KV260 (Cortex-A53, Mali-400 without Vulkan: "Illegal instruction"). Before the first GPU agent
+  openNVE therefore runs a tiny model on the GPU **in a child process**, once per computer (the
+  result is kept in `~/.cache/opennve/gpu_probe.json`, per LiteRT version, Python, kernel and GPU
+  devices). If the child crashes, hangs or fails, the GPU counts as not usable: `opennve system`
+  says "GPU via WebGPU not usable (…)", `benchmark-workflow` leaves out the GPU settings, and
+  `"device": "gpu"` falls back to the CPU like any unusable accelerator. Delete the file to check
+  again (after a driver update, for instance); `OPENNVE_GPU_PROBE=0` skips the check. Display
+  controllers with a DRM driver of their own (`zynqmp-display` of the Kria boards, i.MX, Rockchip,
+  Allwinner, TI and others) are not listed as GPUs.
 - **TensorFlow in the same program:** the LiteRT GPU accelerator crashes in a program that has
   loaded TensorFlow. If TensorFlow is loaded (Keras agents, training), GPU agents fall back to the
   CPU. Use `.tflite` models only, or separate programs.

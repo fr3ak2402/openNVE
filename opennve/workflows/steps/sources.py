@@ -6,6 +6,7 @@ import glob
 import os
 import pathlib
 import time
+import typing
 
 from ..item import WorkItem
 from .base import Step, _positive_number, register_step
@@ -83,6 +84,10 @@ class RecordingSource(_Source):
     speed: 1.0 = real time, null = as fast as possible.
     chunk_kb: .raw: bytes read at once (null: 1024 KB, or 16 KB with a speed, for smooth playback).
     dataset, time_unit, sort: HDF5 files (see opennve.open_hdf5).
+    sample: only this many blocks per file, evenly spread over its whole length (null: all
+        blocks). HDF5 files jump to each block directly, so a sample of a long file is quick (a
+        sensor size missing in the file is estimated from samples); .raw files are decoded up to
+        each block.
     """
 
     PARAMETERS = {
@@ -95,11 +100,13 @@ class RecordingSource(_Source):
         "dataset": None,
         "time_unit": "auto",
         "sort": False,
+        "sample": None,
     }
 
     def validate(self):
         if not self.params["path"]:
             raise ValueError(f"step {self.TYPE}: path is required")
+        _positive_number(self, "sample", integer=True)
         _positive_number(self, "block_ms")
         _positive_number(self, "speed")
         _positive_number(self, "max_blocks", integer=True)
@@ -117,7 +124,7 @@ class RecordingSource(_Source):
             raise ValueError(f"step {self.TYPE}: no file matches {values}")
         return paths
 
-    def _open(self, path: pathlib.Path, config):
+    def _open(self, path: pathlib.Path, config, chunk_events: typing.Optional[int] = None, estimate_size: bool = False):
         from ...recordings.hdf5 import HDF5_SUFFIXES, is_hdf5, open_hdf5
         from ...recordings.raw import open_raw
 
@@ -130,7 +137,8 @@ class RecordingSource(_Source):
                 dataset=self.params["dataset"],
                 time_unit=self.params["time_unit"],
                 sort=bool(self.params["sort"]),
-                chunk_events=20_000 if speed else 1_000_000,
+                chunk_events=chunk_events or (20_000 if speed else 1_000_000),
+                estimate_size=estimate_size,
             )
         chunk_kb = self.params["chunk_kb"] or (16 if speed else 1024)
         return open_raw(path, config, speed=speed, chunk_bytes=chunk_kb * 1024)
@@ -144,6 +152,9 @@ class RecordingSource(_Source):
             config = configs[self.params["camera"]]
         block_ms = self.params["block_ms"]
         index = 0
+        if self.params["sample"]:
+            yield from self._sample(config, block_ms, stop)
+            return
         for path in self.paths():
             with self._open(path, config) as recording:
                 if block_ms is None and recording.window_config is None:
@@ -161,6 +172,36 @@ class RecordingSource(_Source):
                             return
             if stop.is_set():
                 return
+
+
+    def _sample(self, config, block_ms, stop):
+        """sample blocks per file at evenly spread times (seek, then the first full block)."""
+        count = int(self.params["sample"])
+        index = 0
+        for path in self.paths():
+            # a file without width / height: estimate them from samples instead of reading all of it
+            with self._open(path, config, chunk_events=50_000, estimate_size=True) as recording:
+                duration_ms = block_ms or (None if recording.window_config is not None else 40)
+                first, last = recording.time_range()
+                length = (duration_ms or 40) * 1000
+                span = max(0, last - first - 2 * length)
+                for position in range(count):
+                    if stop.is_set():
+                        return
+                    target = first + span * (position + 0.5) / count
+                    recording.seek(target)
+                    window = None
+                    while window is None:  # the first full block (windows lie on a fixed grid)
+                        windows = recording.read_windows(duration_ms)
+                        if windows is None:
+                            break
+                        window = next((item for item in windows if item.start_t >= target), None)
+                    if window is None:
+                        break
+                    yield WorkItem(index=index, camera=window.camera, block=window)
+                    index += 1
+                    if self.params["max_blocks"] is not None and index >= self.params["max_blocks"]:
+                        return
 
 
 @register_step("raw")
