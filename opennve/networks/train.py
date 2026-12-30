@@ -432,25 +432,27 @@ def train_network(
         model.set_weights(best_weights)
     say(f"best epoch: {best['epoch']} ({key} {best.get(key)})")
 
-    # the files
-    keras_path = output.with_suffix(".keras")
-    student.save(keras_path)
-    tflite_path = student.to_tflite(output.with_suffix(".tflite"))
-    float16_path = student.to_tflite(output.with_name(output.name + "_float16.tflite"), quantization="float16")
-    int8_path = None
-    if int8:
-        calibration = train_x[:min(len(train_x), 500)].astype(np.float32)
+    # the files (TensorFlow prints every captured variable while converting: kept quiet)
+    say("writing the models")
+    with _quiet_conversion():
+        keras_path = output.with_suffix(".keras")
+        student.save(keras_path)
+        tflite_path = student.to_tflite(output.with_suffix(".tflite"))
+        float16_path = student.to_tflite(output.with_name(output.name + "_float16.tflite"), quantization="float16")
+        int8_path = None
+        if int8:
+            calibration = train_x[:min(len(train_x), 500)].astype(np.float32)
 
-        def samples():
-            for index in range(len(calibration)):
-                yield [calibration[index:index + 1]]
+            def samples():
+                for index in range(len(calibration)):
+                    yield [calibration[index:index + 1]]
 
-        int8_path = output.with_name(output.name + "_int8.tflite")
-        converter = tf.lite.TFLiteConverter.from_keras_model(model)
-        converter.optimizations = [tf.lite.Optimize.DEFAULT]
-        converter.representative_dataset = samples
-        converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-        int8_path.write_bytes(converter.convert())
+            int8_path = output.with_name(output.name + "_int8.tflite")
+            converter = tf.lite.TFLiteConverter.from_keras_model(model)
+            converter.optimizations = [tf.lite.Optimize.DEFAULT]
+            converter.representative_dataset = samples
+            converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+            int8_path.write_bytes(converter.convert())
     work = {"new": tflite_multiply_adds(tflite_path.read_bytes())}
     try:
         if config.model_path.suffix.lower() == ".tflite":
@@ -473,6 +475,31 @@ def train_network(
                    ("int8", int8_path)) if path},
         "seconds": round(time.perf_counter() - started, 1),
     }
+
+
+class _quiet_conversion:
+    """Keeps TensorFlow's printing (Saved artifact ..., the list of captured tensors) and its
+    deprecation warnings out of the output while models are converted."""
+
+    def __enter__(self):
+        import contextlib
+        import io
+        import logging
+        import warnings
+
+        self._stack = contextlib.ExitStack()
+        self._stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self._stack.enter_context(warnings.catch_warnings())
+        warnings.simplefilter("ignore")
+        logger = logging.getLogger("absl")
+        level = logger.level
+        logger.setLevel(logging.ERROR)
+        self._stack.callback(logger.setLevel, level)
+        return self
+
+    def __exit__(self, *_):
+        self._stack.close()
+        return False
 
 
 def train_report(report: dict[str, typing.Any]) -> str:
