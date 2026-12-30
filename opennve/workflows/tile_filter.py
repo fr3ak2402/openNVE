@@ -470,6 +470,7 @@ def train_tile_filter(
     files: typing.Optional[int] = None,
     validation_recordings: typing.Optional[typing.Sequence] = None,
     validation_data: typing.Optional[dict] = None,
+    validation_targets: typing.Optional[typing.Sequence[int]] = None,
 ) -> dict[str, typing.Any]:
     """Trains a tile filter for the agent of a workflow (see the module documentation).
 
@@ -481,8 +482,10 @@ def train_tile_filter(
     2 = insect; no model, the recordings need the label column l).
     validation_recordings: recordings the model never saw in training (for instance a validation
     recording): the workflow runs there with its agent, and the threshold is chosen so that recall
-    of the tiles the agent selects there are kept. Without them, the last validation share of the
-    blocks of each training recording is held out and checked against the target.
+    of the tiles the agent selects there are kept (with target "labels" and labels in those
+    recordings: of the labeled tiles; validation_targets: their target labels if they are coded
+    differently from the training recordings, default targets). Without them, the last validation
+    share of the blocks of each training recording is held out and checked against the target.
     output: path of the filter (.json; None: not saved). data / validation_data: training data from
     collect_tile_filter_data (skips running the workflow).
 
@@ -510,7 +513,8 @@ def train_tile_filter(
                          "(use more or longer recordings)")
     if validation_data is None and validation_recordings:
         validation_data = collect_tile_filter_data(workflows, name, expand_recordings(validation_recordings), None,
-                                                   cpus, say, target="agent", targets=targets)
+                                                   cpus, say, target="agent",
+                                                   targets=validation_targets if validation_targets else targets)
     if validation_data is not None:  # train on everything, check on recordings the model never saw
         is_validation = np.zeros(len(labels), bool)
     else:  # the last blocks (in time) of each recording check the filter
@@ -563,7 +567,9 @@ def train_tile_filter(
         "date": datetime.datetime.now().isoformat(timespec="seconds"), "openNVE": version_string(),
         "workflow": data.get("workflow"), "agent": data.get("agent"), "frame": data.get("frame"),
         "recordings": data.get("recordings"), "target": target, "targets": data.get("targets", list(targets)),
-        "min_label_events": min_label_events, "recall_target": recall, "threshold": round(model.threshold, 6),
+        "min_label_events": min_label_events,
+        "validation_targets": validation_data.get("targets") if validation_data is not None else None,
+        "recall_target": recall, "threshold": round(model.threshold, 6),
         "train": summary(train_x, train_y, events[~is_validation]),
         "validation": summary(check_x, check_y, check_events), "validation_basis": basis,
         "validation_recordings": validation_data.get("recordings") if validation_data is not None else None,
@@ -602,7 +608,10 @@ def tile_filter_report(report: dict[str, typing.Any]) -> str:
     rows = [("train", report["train"], "selected by the agent" if target == "agent" else "with target labels")]
     if external:
         names = ", ".join(pathlib.Path(path).name for path in report["validation_recordings"])
-        lines.append(f"Checked on recordings not used in training ({names}), with the agent.")
+        coded = report.get("validation_targets")
+        note = (f"; target labels there {', '.join(map(str, coded))}"
+                if target == "labels" and coded and coded != report.get("targets") else "")
+        lines.append(f"Checked on recordings not used in training ({names}), with the agent{note}.")
         if report.get("validation_labels"):
             rows.append(("valid. lab.", report["validation_labels"], "with target labels"))
         rows.append(("valid. agent", report["validation_agent"], "selected by the agent"))

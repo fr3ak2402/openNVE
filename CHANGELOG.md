@@ -31,7 +31,8 @@ steps, the tile threshold analysis.
   default label 2; no model needed, quick on large training data), and chooses the threshold for a
   recall target (default 99.5 %) on recordings not used in training (`--validation-recording`,
   with the agent; the report shows the labeled tiles and the agent's selections kept) or on
-  held-out blocks; the report compares with `min_events`. `--recording` takes files, folders and
+  held-out blocks; the report compares with `min_events`. `--validation-labels` gives the target
+  labels of validation recordings that are coded differently from the training data. `--recording` takes files, folders and
   glob patterns, `--files N` a random choice, `--sample N` blocks spread over each file.
 - Recording sources: `"sample": N` reads only N blocks per file, evenly spread over its length
   (HDF5 files jump there directly).

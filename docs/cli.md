@@ -212,7 +212,10 @@ The threshold is chosen so that at least `--recall` (default 0.995) of the targe
   the validation recordings of the U-Net). The workflow runs there with its agent; with
   `--target labels` and labels in those recordings the threshold follows the labels, otherwise
   the tiles the agent selects. The report shows both: the labeled tiles kept and the share of the
-  agent's selections kept (the rest are mostly its false alarms).
+  agent's selections kept (the rest are mostly its false alarms). If the validation recordings
+  code their labels differently from the training data (for instance `1` = insect in a
+  foreground segmentation set, `2` = insect with `1` = noise in the validation recording), give
+  theirs with `--validation-labels`: `--labels 1 --validation-labels 2`.
 - without it on the last 20 % of the blocks of each training recording.
 
 ```bash

@@ -273,11 +273,14 @@ def _tile_filter(args) -> int:
 
     try:
         targets = [int(value) for value in args.labels.split(",") if value.strip()] if args.labels else [2]
+        validation_targets = ([int(value) for value in args.validation_labels.split(",") if value.strip()]
+                              if args.validation_labels else None)
         report = train_tile_filter(args.workflows, args.workflow, recordings=args.recording or None,
                                    output=args.output, recall=args.recall, blocks=args.blocks, cpus=args.cpus,
                                    target=args.target, targets=targets, min_label_events=args.min_label_events,
                                    sample=args.sample, files=args.files,
                                    validation_recordings=args.validation_recording or None,
+                                   validation_targets=validation_targets,
                                    say=(lambda line: None) if args.json else print)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -850,6 +853,9 @@ def main(argv=None) -> int:
                          help="what the filter learns to keep: agent = the tiles the agent selects (runs the model); "
                               "labels = tiles with labeled target events (no model; needs the label column l)")
     command.add_argument("--labels", help="labels that are targets with --target labels, comma separated (default 2)")
+    command.add_argument("--validation-labels",
+                         help="target labels of the validation recordings if they are coded differently, comma "
+                              "separated (default: --labels)")
     command.add_argument("--min-label-events", type=int, default=1,
                          help="target events a tile needs to count as a target with --target labels (default 1)")
     command.add_argument("--files", type=int, help="a random choice of this many recordings (the same every time)")

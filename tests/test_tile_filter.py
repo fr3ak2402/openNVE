@@ -193,6 +193,28 @@ def test_train_from_labels_with_validation_recording(tmp_path):
     with pytest.raises(ValueError, match="no labels"):
         tf.train_tile_filter(None, data={**report_data_without_labels()}, target="labels")
 
+    # training data coded differently (1 = insect) from the validation recording (2 = insect)
+    recoded = tmp_path / "recoded"
+    recoded.mkdir()
+    import h5py
+    for seed in range(2):
+        source = _labeled_recording(recoded / f"s{seed}.h5", seed)
+        with h5py.File(source, "r+") as file:
+            name = next(key for key in ("events", "data") if key in file) if any(k in file for k in ("events", "data")) else None
+            if name is not None and getattr(file[name], "dtype", None) is not None and file[name].dtype.names:
+                data = file[name][...]
+                data["l"] = np.where(data["l"] == 2, 1, 0)
+                file[name][...] = data
+            else:
+                group = file[name] if name else file
+                labels = group["l"][...]
+                group["l"][...] = np.where(labels == 2, 1, 0)
+    report = tf.train_tile_filter(path, "insects", recordings=[recoded], target="labels", targets=[1], sample=40,
+                                  validation_recordings=[validation], validation_targets=[2])
+    assert report["targets"] == [1] and report["validation_targets"] == [2]
+    assert report["validation_basis"] == "labels" and report["validation"]["recall"] >= 0.995
+    assert "target labels there 2" in opennve.tile_filter_report(report)
+
 
 def report_data_without_labels():
     return {"features": np.zeros((100, len(tf.FEATURES))), "selected": np.ones(100, np.int8),
