@@ -118,6 +118,7 @@ def test_command_line(raw_file, tmp_path, capsys):  # noqa: F811
 
 def _labeled_recording(path, seed, seconds=4, width=128, height=64):
     """Noise everywhere (label 1) and small dense insect blobs (label 2) that move slowly."""
+    pytest.importorskip("h5py")
     rng = np.random.default_rng(seed)
     noise = 30_000 * seconds
     t = rng.integers(0, seconds * 1_000_000, noise)
