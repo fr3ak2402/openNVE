@@ -34,6 +34,8 @@ steps, the tile threshold analysis.
   held-out blocks; the report compares with `min_events`. `--validation-labels` gives the target
   labels of validation recordings that are coded differently from the training data. `--recording` takes files, folders and
   glob patterns, `--files N` a random choice, `--sample N` blocks spread over each file.
+- `TileFilter.apply(frame)` removes the rejected tiles from a frame (used by the step and by
+  NeuroFlow's live view).
 - Recording sources: `"sample": N` reads only N blocks per file, evenly spread over its length
   (HDF5 files jump there directly).
 

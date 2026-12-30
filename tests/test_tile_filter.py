@@ -68,6 +68,27 @@ def test_filter_keeps_detections_and_drops_noise(tmp_path):
         tf.train_tile_filter(None, data={**data, "selected": np.zeros(3000, np.int8)})
 
 
+def test_apply_removes_tiles_from_a_frame(tmp_path):
+    from opennve.frames.frame import Tile
+
+    model = opennve.TileFilter.load(_event_filter(tmp_path / "f.json", 10))
+    block = np.zeros((4, 16, 16, 2), np.float32)
+    for index, count in enumerate((3, 20, 5, 40)):
+        block[index].reshape(-1)[:count] = 1
+    tiles = [Tile(id=i + 1, row=1, col=i + 1, x=16 * i, y=0, width=16, height=16, event_count=int(block[i].sum()),
+                  data=block[i]) for i in range(4)]
+
+    class Frame:
+        pass
+
+    frame = Frame()
+    frame.tiles = list(tiles)
+    dropped = model.apply(frame)
+    assert [tile.id for tile in frame.tiles] == [2, 4] and [tile.id for tile in dropped] == [1, 3]
+    assert frame.tiles[0].data.base is frame.tiles[1].data.base  # one block for the agent
+    assert model.apply(frame, threshold=0.0) == [] and len(frame.tiles) == 2
+
+
 def test_load_rejects_other_files(tmp_path):
     path = tmp_path / "x.json"
     path.write_text(json.dumps({"kind": "something else"}))

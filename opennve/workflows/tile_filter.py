@@ -195,6 +195,27 @@ class TileFilter:
             return np.zeros(0, dtype=bool)
         return self.scores(tile_features(tiles, self.cells)) >= (self.threshold if threshold is None else threshold)
 
+    def apply(self, frame, threshold: typing.Optional[float] = None) -> list:
+        """Removes the tiles the filter rejects from frame.tiles (kept tiles get one new block, which
+        the agent takes as its batch without stacking) and returns the removed tiles."""
+        tiles = list(frame.tiles or [])
+        if not tiles:
+            return []
+        block, events = _block(tiles)
+        keep = self.scores(features_from_block(block, events, self.cells)) >= (
+            self.threshold if threshold is None else threshold)
+        if keep.all():
+            return []
+        indices = np.flatnonzero(keep)
+        if block.shape[1:3] == np.asarray(tiles[0].data).shape[:2] and all(
+                np.asarray(tile.data).shape == np.asarray(tiles[0].data).shape for tile in tiles):
+            kept_block = block[indices]
+            frame.tiles = [dataclasses.replace(tiles[index], data=kept_block[position])
+                           for position, index in enumerate(indices)]
+        else:
+            frame.tiles = [tiles[index] for index in indices]
+        return [tile for tile, kept in zip(tiles, keep) if not kept]
+
     def to_dict(self) -> dict:
         return {"format": FORMAT, "kind": "opennve tile filter", "features": list(FEATURES), "cells": self.cells,
                 "threshold": float(self.threshold), "mean": self.mean.tolist(), "scale": self.scale.tolist(),
@@ -678,22 +699,10 @@ class TileFilterStep(Step):
             for name, frame in frames.items():
                 if (wanted is not None and name != wanted) or not frame.tiles:
                     continue
-                tiles = list(frame.tiles)
-                block, events = _block(tiles)
-                scores = self.model.scores(features_from_block(block, events, self.model.cells))
-                keep = scores >= (self.model.threshold if self.params["threshold"] is None else self.params["threshold"])
-                seen_total += len(tiles)
-                kept_total += int(keep.sum())
-                if keep.all():
-                    continue
-                indices = np.flatnonzero(keep)
-                if block.shape[1:3] == np.asarray(tiles[0].data).shape[:2] and all(
-                        np.asarray(tile.data).shape == np.asarray(tiles[0].data).shape for tile in tiles):
-                    kept_block = block[indices]  # one copy: the agent takes it as its batch without stacking
-                    frame.tiles = [dataclasses.replace(tiles[index], data=kept_block[position])
-                                   for position, index in enumerate(indices)]
-                else:
-                    frame.tiles = [tiles[index] for index in indices]
+                seen = len(frame.tiles)
+                dropped = self.model.apply(frame, self.params["threshold"])
+                seen_total += seen
+                kept_total += seen - len(dropped)
         with self._lock:
             self.kept += kept_total
             self.seen += seen_total
