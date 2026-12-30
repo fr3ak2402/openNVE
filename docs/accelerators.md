@@ -461,5 +461,9 @@ the model on the DPU.
   `opennve compile` makes them on Linux x86_64 with Vitis AI 3.5 (see [AMD Kria DPU](#amd-kria-dpu)). Not tested on a Kria
   board yet.
 - The **Apple Neural Engine** needs Core ML models.
+- **int8 models on the Apple Neural Engine:** Core AI does not reject them, Apple's runtime ends
+  the program ("Failed to create an iosurface for ANE region output"). openNVE therefore does not
+  give int8 models to the Neural Engine (`"device": "npu"` falls back like any unusable
+  accelerator); use the float model there, the Neural Engine computes in float16 anyway.
 - `fp16` on the GPU can change the class of single pixels close to a decision boundary;
   `"gpu_precision": "fp32"` gives the results of the CPU.

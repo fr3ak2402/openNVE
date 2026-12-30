@@ -93,3 +93,29 @@ def test_agent_does_not_touch_an_unusable_gpu(probe, monkeypatch):
         with pytest.raises(_litert.AcceleratorUnavailable, match="not usable"):
             _litert.CompiledModelBackend(file, "gpu", 1, verify=False, remainder=False)
         _litert.CompiledModelBackend(file, "cpu", 1, verify=False, remainder=False).close()  # the CPU still works
+
+
+def test_int8_models_are_recognized():
+    pytest.importorskip("ai_edge_litert")
+    from opennve.agents._litert import integer_model
+
+    import pathlib
+
+    data = pathlib.Path(__file__).parent / "data"
+    assert integer_model((data / "agent_tiles_int8.tflite").read_bytes())
+    assert not integer_model((data / "agent_tiles.tflite").read_bytes())
+
+
+def test_int8_model_is_not_given_to_core_ai(monkeypatch, tmp_path):
+    pytest.importorskip("ai_edge_litert")
+    import pathlib
+
+    from opennve.agents import _coreai, _litert
+
+    if not _litert.compiled_model_available():
+        pytest.skip("needs the LiteRT CompiledModel API")
+    monkeypatch.setattr(_coreai, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(_coreai, "status", lambda: {"available": True, "reason": None})
+    model = pathlib.Path(__file__).parent / "data" / "agent_tiles_int8.tflite"
+    with pytest.raises(_litert.AcceleratorUnavailable, match="int8 model: the Apple Neural Engine"):
+        _litert.CompiledModelBackend(model, "npu", 1, verify=False, remainder=False)

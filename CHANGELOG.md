@@ -44,6 +44,8 @@ steps, the tile threshold analysis.
   `"device": "gpu"` falls back to the CPU instead of ending the program, `benchmark-workflow`
   leaves out the GPU settings and `opennve system` says why. `OPENNVE_GPU_PROBE=0` skips it.
 - Display controllers (`zynqmp-display` and others) are no longer listed as GPUs.
+- int8 models are not given to the Apple Neural Engine: Core AI accepted them and Apple's runtime
+  then ended the program ("Failed to create an iosurface for ANE region output").
 
 ### Tile filter
 
