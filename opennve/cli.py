@@ -189,7 +189,9 @@ def _system(args) -> int:
             print(f"  {label if number == 0 else '':<22}{line}")
     litert = info.get("litert") or {}
     if litert.get("version"):
-        parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
+        from .workflows.benchmark import _gpu_text
+
+        parts = [_gpu_text(litert)]
         for npu in litert.get("npu", []):
             parts.append(f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else
                                                  f" ({npu.get('reason') or 'needs pip install ' + npu['install']})"))

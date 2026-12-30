@@ -19,6 +19,15 @@ steps, the tile threshold analysis.
   blocks the `require` step would drop and the windows left without tiles, with suggestions (the
   highest threshold that loses nothing, no block, or at most 1 % of the detections).
 
+### GPUs that cannot work
+
+- Before the first GPU agent openNVE runs a tiny model on the GPU in a child process, once per
+  computer (cached in `~/.cache/opennve/gpu_probe.json`): a GPU whose test crashes, hangs or fails
+  (AMD Kria KV260: "Illegal instruction" in LiteRT's WebGPU path) counts as not usable, so
+  `"device": "gpu"` falls back to the CPU instead of ending the program, `benchmark-workflow`
+  leaves out the GPU settings and `opennve system` says why. `OPENNVE_GPU_PROBE=0` skips it.
+- Display controllers (`zynqmp-display` and others) are no longer listed as GPUs.
+
 ### Tile filter
 
 - New workflow step `tile_filter`: a small learned filter in front of the agent drops tiles in

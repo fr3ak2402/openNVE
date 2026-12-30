@@ -56,7 +56,7 @@ def available_settings(info: typing.Optional[dict] = None) -> list[str]:
         info = system_info()
     litert = info.get("litert") or {}
     settings = ["cpu"]
-    if litert.get("compiled_model") and litert.get("gpu"):
+    if litert.get("compiled_model") and litert.get("gpu") and litert.get("gpu_usable") is not False:
         settings += ["gpu", "gpu+cpu"]
     if info.get("npus") and any(npu.get("sdk_installed") for npu in litert.get("npu", [])):
         settings += ["npu", "npu+cpu"]
@@ -84,11 +84,19 @@ def system_text(info: dict) -> str:
         lines.append(f"  {label}         {names or 'none found'}")
     litert = info.get("litert") or {}
     if litert.get("version"):
-        parts = [f"GPU via {litert['gpu']}" if litert.get("gpu") else "no GPU accelerator"]
+        parts = [_gpu_text(litert)]
         parts += [f"NPU {npu['name']}" + ("" if npu["sdk_installed"] else f" ({npu.get('reason') or 'runtime not installed'})")
                   for npu in litert.get("npu", [])]
         lines.append(f"  LiteRT      {litert['version']}: {', '.join(parts)}")
     return "\n".join(lines)
+
+
+def _gpu_text(litert: dict) -> str:
+    if not litert.get("gpu"):
+        return "no GPU accelerator"
+    if litert.get("gpu_usable") is False:
+        return f"GPU via {litert['gpu']} not usable ({litert.get('gpu_reason')})"
+    return f"GPU via {litert['gpu']}"
 
 
 def setting_label(setting: str, batch_size: typing.Optional[int] = None,
