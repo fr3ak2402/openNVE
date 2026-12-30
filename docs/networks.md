@@ -313,7 +313,13 @@ opennve train config/agents.json --agent prototyp_float16 --frames config/frames
   --teacher models/unet_trained.keras --output models/small_unet
 ```
 
-Half of the tiles contain target labels (`--target-share`), target pixels count 5 times in the loss (`--target-weight`), 10 % of the tiles are held out: after every epoch the network is checked there, against the labels (IoU of the target class, labeled tiles found, tiles without labels marked) and against the teacher; the best epoch is kept. The teacher's own scores on the same tiles are shown for comparison. Defaults: 60 000 tiles, 10 epochs, batch 64, learning rate 1e-3 (cosine decay). The network options go with `--set` (`--set filters=8 --set depth=3`), another architecture with `--network`.
+Against false alarms in busy scenes:
+
+- 30 % of the tiles contain target labels (`--target-share`); of the others, half are the **busiest tiles without an object** of their window (`--hard-negatives 0.5`: most events, such as noise, plants in the wind), the rest random. Random empty tiles alone are mostly easy and teach little about false alarms.
+- Target pixels count once in the loss (`--target-weight 1`): a higher weight makes the network mark the target class whenever in doubt, and then needs a threshold that suits only some recordings.
+- A loss per tile (`--tile-weight 1`): the highest target probability of a tile against whether the tile contains the object, so that single false pixels in an empty tile cost as much as a missed object.
+
+10 % of the tiles are held out: after every epoch the network is checked there, against the labels (IoU of the target class, labeled tiles found, tiles without labels marked, all tiles marked) and against the teacher; the best epoch is kept. The teacher's own scores on the same tiles are shown for comparison. Defaults: 60 000 tiles, 10 epochs, batch 64, learning rate 1e-3 (cosine decay). The network options go with `--set` (`--set filters=8 --set depth=3`), another architecture with `--network`.
 
 The result: `<output>.keras`, `<output>.tflite` (float32), `<output>_float16.tflite` (half the size; on a CPU computed in float32 as well) and `<output>_int8.tflite` (int8 weights and activations, float inputs and outputs; usually the fastest on ARM CPUs). The report also gives the multiply-adds per tile of the new network and of the agent's model. Put one of the files as `"model"` of the agent (or of a copy of it) and compare on the target computer with `opennve benchmark` / `benchmark-workflow`; check the detections with `opennve evaluate` on a labeled recording. Needs TensorFlow (`pip install "opennve[tensorflow]"`); a Mac with Apple silicon trains a Small_UNet on 60 000 tiles in minutes.
 

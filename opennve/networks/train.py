@@ -14,8 +14,13 @@ instance label 1 = insect in a foreground segmentation set). What the network le
   insect it is one, where they do not it is not, whatever the teacher says), the teacher decides
   the other classes (for instance noise, which the labels of a foreground set do not have).
 
-Pixels of the target class count target_weight times in the loss (they are rare). Half of the
-training tiles (target_share) contain target-label events. After every epoch the network is
+target_share of the training tiles (default 0.3) contain target-label events; of the others,
+hard_negatives (default 0.5) are the tiles with the most events of their window (busy tiles
+without an object: where false alarms come from), the rest are chosen at random. Pixels of the
+target class count target_weight times in the loss (default 1: honest probabilities, no bias
+towards the target class). tile_weight adds a loss per tile: the highest target-class
+probability of a tile against whether it contains the object, so that single false pixels in an
+empty tile cost as much as a missed object. After every epoch the network is
 checked on held-out tiles (IoU of the target class with the labels, and with the teacher); the
 best epoch is kept. The result: <output>.keras, <output>.tflite (float32), <output>_float16.tflite
 and <output>_int8.tflite (int8 weights and activations, float inputs and outputs), with a report.
@@ -62,12 +67,14 @@ def _label_image(window, labels, height: int, width: int) -> np.ndarray:
 
 
 def collect_labeled_tiles(agent, recordings: typing.Sequence[PathLike], frame_config, count: int, *,
-                          labels: typing.Sequence[int], target_share: float = 0.5, window_ms: float = 40.0,
+                          labels: typing.Sequence[int], target_share: float = 0.3, hard_negatives: float = 0.5,
+                          window_ms: float = 40.0,
                           seed: int = 0, width: typing.Optional[int] = None, height: typing.Optional[int] = None,
                           say: Say = _quiet) -> tuple[np.ndarray, np.ndarray, dict]:
     """count prepared inputs (float16, n x H x W x C) and their target masks (bool, n x H x W):
     tiles of time windows at random places of HDF5 recordings; target_share of them contain events
-    of the target labels. Returns (inputs, masks, stats)."""
+    of the target labels; hard_negatives of the others are the busiest tiles (most events) without
+    target labels of their window, the rest random. Returns (inputs, masks, stats)."""
     from ..agents.quantize import _is_hdf5, _pad_size
     from ..recordings.hdf5 import open_hdf5
 
@@ -83,7 +90,8 @@ def collect_labeled_tiles(agent, recordings: typing.Sequence[PathLike], frame_co
     masks_t: list[np.ndarray] = []
     inputs_o: list[np.ndarray] = []
     masks_o: list[np.ndarray] = []
-    stats = {"files": 0, "windows": 0, "tiles_seen": 0, "target_tiles": 0}
+    stats = {"files": 0, "windows": 0, "tiles_seen": 0, "target_tiles": 0, "hard_negatives": 0}
+    hard_share = min(max(float(hard_negatives), 0.0), 1.0)
     readers = []
     last = time.perf_counter()
     try:
@@ -124,7 +132,16 @@ def collect_labeled_tiles(agent, recordings: typing.Sequence[PathLike], frame_co
             hits, misses = np.flatnonzero(found), np.flatnonzero(~found)
             since_target = 0 if len(hits) else since_target + 1
             take_t = rng.permutation(hits)[:max(0, min(PER_WINDOW, wanted_targets - len(inputs_t)))]
-            take_o = rng.permutation(misses)[:max(0, min(PER_WINDOW, wanted_others - len(inputs_o)))]
+            room = max(0, min(PER_WINDOW, wanted_others - len(inputs_o)))
+            hard = []
+            if room and len(misses) and hard_share:
+                counts = np.array([tile.event_count if tile.event_count is not None else int(np.count_nonzero(tile.data))
+                                   for tile in (tiles[index] for index in misses)])
+                busiest = misses[np.argsort(-counts, kind="stable")]
+                hard = list(busiest[:int(round(room * hard_share))])
+            rest = rng.permutation([index for index in misses if index not in set(hard)])[:room - len(hard)]
+            take_o = np.array(hard + list(rest), dtype=np.int64)
+            stats["hard_negatives"] += len(hard)
             chosen = list(take_t) + list(take_o)
             if not chosen:
                 continue
@@ -150,7 +167,7 @@ def collect_labeled_tiles(agent, recordings: typing.Sequence[PathLike], frame_co
         for reader in readers:
             reader.close()
     stats["target_tiles"] = len(inputs_t)
-    if not inputs_t and labels:
+    if not inputs_t and labels and wanted_targets:
         raise ValueError(f"no tile with events labeled {', '.join(map(str, labels))} found "
                          f"in {stats['windows']} windows (wrong --labels?)")
     inputs = np.stack(inputs_t + inputs_o)
@@ -255,7 +272,8 @@ def _tile_scores(predicted: np.ndarray, truth: np.ndarray) -> dict:
     found = predicted.reshape(len(predicted), -1).any(axis=1)
     labeled = truth.reshape(len(truth), -1).any(axis=1)
     return {"tile_recall": round(float((found & labeled).sum() / max(labeled.sum(), 1)), 4),
-            "tile_false_share": round(float((found & ~labeled).sum() / max((~labeled).sum(), 1)), 4)}
+            "tile_false_share": round(float((found & ~labeled).sum() / max((~labeled).sum(), 1)), 4),
+            "tiles_marked": round(float(found.mean()), 4) if len(found) else 0.0}
 
 
 def train_network(
@@ -272,11 +290,13 @@ def train_network(
     options: typing.Optional[dict] = None,
     tiles: int = 60_000,
     validation: float = 0.1,
-    target_share: float = 0.5,
+    target_share: float = 0.3,
+    hard_negatives: float = 0.5,
+    tile_weight: float = 1.0,
     epochs: int = 10,
     batch_size: int = 64,
     learning_rate: float = 1e-3,
-    target_weight: float = 5.0,
+    target_weight: float = 1.0,
     window_ms: float = 40.0,
     width: typing.Optional[int] = None,
     height: typing.Optional[int] = None,
@@ -320,8 +340,9 @@ def train_network(
     say(f"reading tiles from {len(recordings)} recording(s)")
     inputs, masks, stats = collect_labeled_tiles(
         agent, recordings, frame_config, tiles, labels=labels,
-        target_share=target_share if labels else 0.0, window_ms=window_ms, seed=seed, width=width, height=height, say=say)
-    say(f"  {len(inputs)} tiles ({stats['target_tiles']} with target labels) from {stats['windows']} windows")
+        target_share=target_share if labels else 0.0, hard_negatives=hard_negatives, window_ms=window_ms, seed=seed, width=width, height=height, say=say)
+    say(f"  {len(inputs)} tiles ({stats['target_tiles']} with target labels, {stats['hard_negatives']} busy tiles "
+        f"without) from {stats['windows']} windows")
     shape = tuple(int(size) for size in inputs.shape[1:])
 
     teacher_model = None
@@ -363,6 +384,7 @@ def train_network(
     schedule = tf.keras.optimizers.schedules.CosineDecay(learning_rate, decay_steps=steps * max(epochs, 1))
     optimizer = tf.keras.optimizers.Adam(schedule)
     weight_up = float(target_weight) - 1.0
+    tile_term = float(tile_weight)
     eps = 1e-6
 
     def probs_of(outputs):
@@ -380,6 +402,12 @@ def train_network(
                 loss = -tf.reduce_sum(y * tf.math.log(p), axis=-1)
             weights = 1.0 + weight_up * tf.cast(y[..., target_class] > 0.5, tf.float32)
             loss = tf.reduce_sum(loss * weights) / tf.reduce_sum(weights)
+            if tile_term:
+                # per tile: the highest target probability against "the tile contains the object"
+                tile_true = tf.cast(tf.reduce_max(y[..., target_class], axis=[1, 2]) > 0.5, tf.float32)
+                tile_p = tf.reduce_max(p[..., target_class], axis=[1, 2])
+                tile_loss = -(tile_true * tf.math.log(tile_p) + (1 - tile_true) * tf.math.log(1 - tile_p))
+                loss = loss + tile_term * tf.reduce_mean(tile_loss)
         gradients = tape.gradient(loss, model.trainable_variables)
         optimizer.apply_gradients(zip(gradients, model.trainable_variables))
         return loss
@@ -463,6 +491,8 @@ def train_network(
         "date": datetime.datetime.now().isoformat(timespec="seconds"), "openNVE": version_string(),
         "agent": config.name, "network": network, "options": built_options, "weights": int(model.count_params()),
         "target": target, "labels": list(labels), "target_class": target_class, "classes": classes,
+        "target_share": target_share, "hard_negatives": hard_negatives, "hard_negative_tiles": stats["hard_negatives"],
+        "target_weight": target_weight, "tile_weight": tile_weight,
         "teacher": os.fspath(teacher) if teacher else None, "teacher_output": teacher_kind,
         "tiles": len(inputs), "target_tiles": stats["target_tiles"], "held_out": held, "windows": stats["windows"],
         "recordings": [os.fspath(path) for path in recordings], "teacher_scores": reference,
@@ -511,7 +541,10 @@ def train_report(report: dict[str, typing.Any]) -> str:
     what = {"both": f"labels {', '.join(map(str, report['labels']))} + teacher", "labels":
             f"labels {', '.join(map(str, report['labels']))}", "teacher": "teacher (distillation)"}[report["target"]]
     lines.append(f"  learned     from {what}; {report['tiles']} tiles ({report['target_tiles']} with target labels, "
-                 f"{report['held_out']} held out) from {report['windows']} windows")
+                 f"{report.get('hard_negative_tiles', 0)} busy tiles without, {report['held_out']} held out) "
+                 f"from {report['windows']} windows")
+    if "target_weight" in report:
+        lines.append(f"  loss        target weight {report['target_weight']:g}, tile weight {report['tile_weight']:g}")
     work = report.get("multiply_adds") or {}
     if work.get("new"):
         text = f"  work        {work['new'] / 1e6:.0f} M multiply-adds per tile"
@@ -525,18 +558,23 @@ def train_report(report: dict[str, typing.Any]) -> str:
                          "(--set filters=8) or levels for a faster network")
     lines.append("")
     reference = report.get("teacher_scores")
-    header = f"  {'':<10} {'IoU labels':>10} {'IoU teacher':>11} {'tiles found':>11} {'false tiles':>11}"
+    header = (f"  {'':<10} {'IoU labels':>10} {'IoU teacher':>11} {'tiles found':>11} {'false tiles':>11} "
+              f"{'marked':>8}")
     lines.append(header)
     if reference:
         lines.append(f"  {'teacher':<10} {reference['iou_labels'] if reference['iou_labels'] is not None else '-':>10} "
-                     f"{'':>11} {reference['tile_recall'] * 100:>10.1f}% {reference['tile_false_share'] * 100:>10.1f}%")
+                     f"{'':>11} {reference['tile_recall'] * 100:>10.1f}% {reference['tile_false_share'] * 100:>10.1f}% "
+                     f"{reference.get('tiles_marked', 0) * 100:>7.1f}%")
     for entry in report["history"]:
         mark = " <- best" if entry["epoch"] == report["best"]["epoch"] else ""
         lines.append(f"  epoch {entry['epoch']:<4} {entry['iou_labels'] if entry['iou_labels'] is not None else '-':>10} "
                      f"{entry.get('iou_teacher', '-') if entry.get('iou_teacher') is not None else '-':>11} "
-                     f"{entry['tile_recall'] * 100:>10.1f}% {entry['tile_false_share'] * 100:>10.1f}%{mark}")
+                     f"{entry['tile_recall'] * 100:>10.1f}% {entry['tile_false_share'] * 100:>10.1f}% "
+                     f"{entry.get('tiles_marked', 0) * 100:>7.1f}%{mark}")
     lines.append("  (held-out tiles; tiles found: labeled tiles with a target pixel; false tiles: tiles without "
-                 "labels with a target pixel)")
+                 "labels with a target pixel;\n   marked: all held-out tiles with a target pixel; the held-out tiles have "
+                 f"{report.get('target_share', 0.3) * 100:.0f} % with labels, so this is not the share on a recording: "
+                 "opennve tile-thresholds gives that)")
     lines.append("")
     for name, path in report["files"].items():
         if path:

@@ -31,6 +31,10 @@ steps, the tile threshold analysis.
   labels and the teacher, keeps the best, and writes `.keras`, `.tflite`, `_float16.tflite` and
   `_int8.tflite`; the report compares the multiply-adds with the agent's model.
 - `tflite_multiply_adds()` (`opennve.networks.small_unet`): the computation of a `.tflite` model.
+- Against false alarms: `--hard-negatives` (default 0.5: half of the tiles without an object are
+  the busiest of their window), `--tile-weight` (default 1: a loss per tile on its highest target
+  probability), `--target-weight` default 1 and `--target-share` default 0.3; the report shows
+  the share of marked tiles.
 
 ### GPUs that cannot work
 

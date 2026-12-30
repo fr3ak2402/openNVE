@@ -364,7 +364,8 @@ def _train(args) -> int:
         report = train_network(
             config, recordings, frame_config, output, teacher=args.teacher, target=args.target, labels=labels,
             target_class=args.target_class, network=args.network, options=options, tiles=args.tiles,
-            target_share=args.target_share, epochs=args.epochs, batch_size=args.batch_size,
+            target_share=args.target_share, hard_negatives=args.hard_negatives, tile_weight=args.tile_weight,
+            epochs=args.epochs, batch_size=args.batch_size,
             learning_rate=args.learning_rate, target_weight=args.target_weight, window_ms=args.window_ms,
             width=args.width, height=args.height, int8=not args.no_int8, seed=args.seed,
             say=progress or (lambda message: None),
@@ -961,13 +962,19 @@ def main(argv=None) -> int:
     command.add_argument("--set", action="append", metavar="KEY=VALUE",
                          help="network option, for instance --set filters=16 --set depth=3 --set kernel_size=3")
     command.add_argument("--tiles", type=int, default=60_000, help="training tiles (default 60000; 10 %% held out)")
-    command.add_argument("--target-share", type=float, default=0.5,
-                         help="share of the tiles with target labels (default 0.5)")
+    command.add_argument("--target-share", type=float, default=0.3,
+                         help="share of the tiles with target labels (default 0.3)")
+    command.add_argument("--hard-negatives", type=float, default=0.5,
+                         help="share of the tiles without labels that are the busiest of their window (most events; "
+                              "where false alarms come from; default 0.5, 0: all random)")
+    command.add_argument("--tile-weight", type=float, default=1.0,
+                         help="weight of the loss per tile: the highest target probability of a tile against whether "
+                              "it contains the object, against single false pixels (default 1, 0: off)")
     command.add_argument("--epochs", type=int, default=10, help="passes over the tiles (default 10)")
     command.add_argument("--batch-size", type=int, default=64, help="tiles per training step (default 64)")
     command.add_argument("--learning-rate", type=float, default=1e-3, help="start learning rate (default 1e-3, cosine decay)")
-    command.add_argument("--target-weight", type=float, default=5.0,
-                         help="weight of target-class pixels in the loss (default 5)")
+    command.add_argument("--target-weight", type=float, default=1.0,
+                         help="weight of target-class pixels in the loss (default 1; higher marks more pixels)")
     command.add_argument("--window-ms", type=float, default=40.0, help="window length in ms (default 40)")
     command.add_argument("--width", type=int, help="sensor width if the HDF5 file does not store it (else estimated)")
     command.add_argument("--height", type=int, help="sensor height if the HDF5 file does not store it (else estimated)")

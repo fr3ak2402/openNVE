@@ -30,6 +30,30 @@ def test_training_targets():
                           teacher.astype(np.float16))
 
 
+def test_hard_negatives_are_the_busiest_tiles(tmp_path):
+    pytest.importorskip("h5py")
+    pytest.importorskip("ai_edge_litert")
+    import opennve
+    from opennve.agents import Agent, AgentConfig
+    from opennve.frames import FrameConfig
+
+    from test_tile_filter import _labeled_recording
+
+    path = _labeled_recording(tmp_path / "r.h5", 0, seconds=3)
+    frame = FrameConfig.from_dict({"name": "t16", "mode": "binary", "tiles": {"size": 16, "min_events": 1}})
+    agent = Agent(AgentConfig.from_dict({"name": "a", "model": str(DATA / "agent_unet.tflite"), "frame": "t16"}))
+
+    def mean_events(hard):
+        inputs, masks, stats = training.collect_labeled_tiles(agent, [path], frame, 400, labels=[2], target_share=0.0,
+                                                              hard_negatives=hard, seed=1)
+        assert not masks.any() and len(inputs) == 400
+        return float(inputs.reshape(len(inputs), -1).astype(np.float32).sum(axis=1).mean()), stats
+
+    busy, stats = mean_events(1.0)
+    random, _ = mean_events(0.0)
+    assert stats["hard_negatives"] == 400 and busy > random
+
+
 def test_output_kind():
     assert training._output_kind(np.array([[0.2, 0.8], [0.5, 0.5]])) == "softmax"
     assert training._output_kind(np.array([[0.2, 0.9], [0.5, 0.1]])) == "sigmoid"
@@ -92,7 +116,9 @@ def test_train_from_labels_and_teacher(tmp_path):
         tmp_path / "models" / "small", teacher=tmp_path / "models" / "teacher.keras", labels=[2], tiles=600,
         epochs=2, options={"filters": 8, "depth": 2}, say=lines.append)
     assert report["target"] == "both" and report["target_class"] == 2 and report["classes"] == 3
-    assert report["target_tiles"] == 300 and len(report["history"]) == 2 and report["best"]["epoch"] in (1, 2)
+    assert report["target_tiles"] == 180 and len(report["history"]) == 2 and report["best"]["epoch"] in (1, 2)
+    assert report["hard_negative_tiles"] > 100 and report["target_weight"] == 1.0 and report["tile_weight"] == 1.0
+    assert "tiles_marked" in report["history"][0]
     assert report["teacher_output"] == "softmax" and report["options"]["final_activation"] == "softmax"
     for name in ("keras", "tflite", "float16", "int8"):
         assert __import__("pathlib").Path(report["files"][name]).exists()
