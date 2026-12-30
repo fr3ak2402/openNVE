@@ -8,7 +8,36 @@ A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU /
 more threads and larger batches by default, so workflows run differently than with 1.x without a
 change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
 for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
-steps.
+steps, the tile threshold analysis.
+
+### Tile thresholds
+
+- `opennve tile-thresholds workflows.json` (`opennve.analyze_tile_thresholds()`): how a higher
+  tile threshold (`"min_events"`) would save model work and what it would lose. Runs the workflow
+  once up to its agent, notes every tile's event count and what the agent found, and computes for
+  each threshold the tiles left (the model's work), the selected tiles and target pixels lost, the
+  blocks the `require` step would drop and the windows left without tiles, with suggestions (the
+  highest threshold that loses nothing, no block, or at most 1 % of the detections).
+
+### Tile filter
+
+- New workflow step `tile_filter`: a small learned filter in front of the agent drops tiles in
+  which the agent would find nothing. Nine numbers per tile from its events (count, active and
+  dense cells, concentration, clustering, spread, ON share) and a tiny network (9 → 16 → 1, numpy);
+  about 0.5 ms per frame of 100 tiles. Unlike a higher `min_events`, it keeps small insects with
+  few events and drops tiles of scattered noise.
+- `opennve tile-filter train workflows.json` (`opennve.train_tile_filter()`) trains it from what
+  the agent selects (`--target agent`) or from the labels of the recordings (`--target labels`,
+  default label 2; no model needed, quick on large training data), and chooses the threshold for a
+  recall target (default 99.5 %) on recordings not used in training (`--validation-recording`,
+  with the agent; the report shows the labeled tiles and the agent's selections kept) or on
+  held-out blocks; the report compares with `min_events`. `--validation-labels` gives the target
+  labels of validation recordings that are coded differently from the training data. `--recording` takes files, folders and
+  glob patterns, `--files N` a random choice, `--sample N` blocks spread over each file.
+- `TileFilter.apply(frame)` removes the rejected tiles from a frame (used by the step and by
+  NeuroFlow's live view).
+- Recording sources: `"sample": N` reads only N blocks per file, evenly spread over its length
+  (HDF5 files jump there directly).
 
 ### Apple Neural Engine
 
