@@ -53,7 +53,8 @@ def test_features_tell_blobs_from_noise():
 
 def test_filter_keeps_detections_and_drops_noise(tmp_path):
     block, events, labels = _synthetic(3000)
-    data = {"features": tf.features_from_block(block, events), "labels": labels, "events": events,
+    data = {"features": tf.features_from_block(block, events), "selected": labels.astype(np.int8),
+            "labeled": np.full(3000, -1), "events": events,
             "blocks": np.arange(3000) // 10, "agent": "unet", "frame": "t80", "configured": 1, "workflow": "w"}
     report = tf.train_tile_filter(None, data=data, recall=0.99, output=tmp_path / "filter.json")
     validation = report["validation"]
@@ -64,7 +65,7 @@ def test_filter_keeps_detections_and_drops_noise(tmp_path):
     np.testing.assert_allclose(loaded.scores(data["features"][:50]), report["model"].scores(data["features"][:50]), rtol=1e-5)
     assert "Model work with the filter" in opennve.tile_filter_report(report)
     with pytest.raises(ValueError, match="too little"):
-        tf.train_tile_filter(None, data={**data, "labels": np.zeros(3000, bool)})
+        tf.train_tile_filter(None, data={**data, "selected": np.zeros(3000, np.int8)})
 
 
 def test_load_rejects_other_files(tmp_path):
@@ -113,3 +114,97 @@ def test_command_line(raw_file, tmp_path, capsys):  # noqa: F811
     assert output.exists() and "Model work with the filter" in out
     assert "selected almost every tile" in out  # the test model selects every tile
     assert '"filter": "../models/tile_filter.json"' in out  # relative to the workflows file
+
+
+def _labeled_recording(path, seed, seconds=4, width=128, height=64):
+    """Noise everywhere (label 1) and small dense insect blobs (label 2) that move slowly."""
+    rng = np.random.default_rng(seed)
+    noise = 30_000 * seconds
+    t = rng.integers(0, seconds * 1_000_000, noise)
+    parts = [(rng.integers(0, width, noise), rng.integers(0, height, noise), t, np.ones(noise, np.int32))]
+    for _ in range(6 * seconds):
+        start = rng.integers(0, (seconds - 1) * 1_000_000)
+        count = int(rng.integers(300, 1500))
+        cx, cy = rng.uniform(4, width - 4), rng.uniform(4, height - 4)
+        times = start + np.sort(rng.integers(0, 400_000, count))
+        x = np.clip(np.round(cx + rng.normal(0, 1.5, count) + (times - start) * 2e-5), 0, width - 1)
+        y = np.clip(np.round(cy + rng.normal(0, 1.5, count)), 0, height - 1)
+        parts.append((x, y, times, np.full(count, 2, np.int32)))
+    x, y, t, labels = (np.concatenate(values) for values in zip(*parts))
+    order = np.argsort(t, kind="stable")
+    events = np.zeros(len(t), dtype=[("x", "<u2"), ("y", "<u2"), ("p", "u1"), ("t", "<i8"), ("l", "<i4")])
+    events["x"], events["y"], events["t"], events["l"] = x[order], y[order], t[order], labels[order]
+    events["p"] = rng.integers(0, 2, len(t))
+    opennve.write_hdf5(path, events, width=width, height=height)
+    return path
+
+
+def test_label_counts_per_tile():
+    from opennve.frames.frame import Tile
+
+    tiles = [Tile(id=i + 1, row=i // 4 + 1, col=i % 4 + 1, x=(i % 4) * 16, y=(i // 4) * 16, width=16, height=16,
+                  event_count=1, data=np.zeros((16, 16, 2), np.float32)) for i in range(8)]
+    del tiles[2]  # a tile without events is not in the list
+    events = np.zeros(4, dtype=[("t", "<i8"), ("x", "<u2"), ("y", "<u2"), ("on", "?"), ("l", "<i4")])
+    events["x"], events["y"], events["l"] = [1, 17, 40, 63], [1, 1, 20, 31], [2, 1, 2, 2]
+
+    class Window:
+        polarity_events = events
+
+    assert tf._label_counts(Window, tiles, [2]).tolist() == [1, 0, 0, 0, 0, 1, 1]  # x 40 y 20 -> row 2 col 3
+    assert tf._label_counts(Window, tiles, [1, 2]).tolist() == [1, 1, 0, 0, 0, 1, 1]
+
+
+def test_expand_recordings(tmp_path):
+    for name in ("a/1.h5", "a/b/2.h5", "a/b/3.raw", "a/notes.txt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    assert [path.name for path in tf.expand_recordings([tmp_path / "a"])] == ["1.h5", "2.h5", "3.raw"]
+    assert [path.name for path in tf.expand_recordings([str(tmp_path / "a" / "**" / "*.h5")])] == ["1.h5", "2.h5"]
+    chosen = tf.expand_recordings([tmp_path / "a"], files=2)
+    assert len(chosen) == 2 and chosen == tf.expand_recordings([tmp_path / "a"], files=2)
+    with pytest.raises(ValueError, match="not found"):
+        tf.expand_recordings([tmp_path / "missing.h5"])
+
+
+@needs_tflite
+def test_train_from_labels_with_validation_recording(tmp_path):
+    train = tmp_path / "train"
+    train.mkdir()
+    for seed in range(3):
+        _labeled_recording(train / f"r{seed}.h5", seed)
+    validation = _labeled_recording(tmp_path / "medium.h5", 10)
+    path = _workflows(tmp_path, validation)
+    lines = []
+    report = tf.train_tile_filter(path, "insects", recordings=[str(train / "*.h5")], target="labels", sample=40,
+                                  validation_recordings=[validation], output=tmp_path / "models" / "f.json",
+                                  say=lines.append)
+    assert any("labels, no model" in line for line in lines) and any("r2.h5 (3 / 3)" in line for line in lines)
+    assert report["target"] == "labels" and report["train"]["tiles"] > 0
+    assert report["train"]["tiles"] <= 3 * 40 * 3 * 32  # 3 files x 40 sampled blocks x 3 windows x 32 tiles
+    assert 0 < report["train"]["selected"] < report["train"]["tiles"]  # some tiles have insects
+    assert report["validation_recordings"] == [str(validation.resolve())]
+    assert report["validation_basis"] == "labels"  # the threshold follows the labels of the validation recording
+    assert report["validation"] == report["validation_labels"] and report["validation"]["recall"] >= 0.995
+    assert report["validation_agent"]["selected"] > 0
+    text = opennve.tile_filter_report(report)
+    assert "not used in training (medium.h5)" in text and "with target labels" in text
+    with pytest.raises(ValueError, match="no labels"):
+        tf.train_tile_filter(None, data={**report_data_without_labels()}, target="labels")
+
+
+def report_data_without_labels():
+    return {"features": np.zeros((100, len(tf.FEATURES))), "selected": np.ones(100, np.int8),
+            "labeled": np.full(100, -1), "events": np.ones(100), "blocks": np.arange(100)}
+
+
+def test_sample_spreads_blocks(tmp_path):
+    recording = _labeled_recording(tmp_path / "r.h5", 3, seconds=4)
+    (tmp_path / "w.json").write_text(json.dumps({"workflows": [{"name": "s", "steps": [
+        {"type": "hdf5", "path": "r.h5", "block_ms": 40, "sample": 4}, {"type": "collect"}]}]}))
+    workflow = opennve.load_workflow(tmp_path / "w.json", "s")
+    workflow.run()
+    starts = [item.block.start_t for item in workflow.results]
+    assert len(starts) == 4 and all(b - a > 500_000 for a, b in zip(starts, starts[1:]))
+    assert all(item.block.end_t - item.block.start_t == 40_000 for item in workflow.results)
+    assert all(len(item.block.polarity_events) > 500 for item in workflow.results)  # full blocks, not cut

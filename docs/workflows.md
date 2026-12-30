@@ -113,6 +113,7 @@ A step can drop an item (`require`, or a function that returns `None`); the next
 | `max_blocks` | `null` | Stop after this many blocks |
 | `chunk_kb` | `null` | `.raw`: bytes read at once (1024 KB; 16 KB with a `speed`, for smooth playback) |
 | `dataset`, `time_unit`, `sort` | `null`, `"auto"`, `false` | HDF5: dataset with the events, unit of the time stamps, sort by time (see [HDF5 files](hdf5-files.md)) |
+| `sample` | `null` | Only this many blocks per file, evenly spread over its whole length: a quick look at long recordings. HDF5 files jump to each block directly; `.raw` files are decoded up to it |
 
 Labels of HDF5 files are kept in `item.block.polarity_events["l"]` and, with the output field `l`, in the written events.
 

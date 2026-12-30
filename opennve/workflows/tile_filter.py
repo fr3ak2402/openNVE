@@ -26,6 +26,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import datetime
+import glob
 import json
 import os
 import pathlib
@@ -279,49 +280,120 @@ def threshold_for_recall(scores: np.ndarray, labels: np.ndarray, recall: float) 
 # ------------------------------------------------------------------ training data from a workflow
 
 
+TARGET_LABELS = (2,)  # label of insects in the training data (0 void, 1 noise, 2 insect)
+RECORDING_SUFFIXES = (".h5", ".hdf5", ".raw")
+
+
+def _label_counts(window, tiles, targets) -> typing.Optional[np.ndarray]:
+    """Events with a target label per tile (None if the events have no labels)."""
+    events = window.polarity_events
+    if events.dtype.names is None or "l" not in events.dtype.names:
+        return None
+    counts = np.zeros(len(tiles), np.int64)
+    marked = events[np.isin(events["l"], targets)]
+    if not len(marked) or not tiles:
+        return counts
+    size = max(max(tile.width, tile.height) for tile in tiles)
+    columns = max(tile.col for tile in tiles)
+    rows = max(tile.row for tile in tiles)
+    grid = np.full(rows * columns, -1, np.int64)
+    for position, tile in enumerate(tiles):
+        grid[(tile.row - 1) * columns + tile.col - 1] = position
+    row = marked["y"].astype(np.int64) // size
+    column = marked["x"].astype(np.int64) // size
+    inside = (row < rows) & (column < columns)
+    found = grid[row[inside] * columns + column[inside]]
+    return np.bincount(found[found >= 0], minlength=len(tiles))
+
+
 @register_step("tile_filter_data")
 class TileFilterDataStep(Step):
-    """Notes the filter features of every tile the agent saw and whether it selected it, and drops
-    the items (used by train_tile_filter). agent: agent name."""
+    """Notes the filter features of every tile and the targets to learn, and drops the items (used
+    by train_tile_filter). Per tile: whether the agent selected it (if the agent ran before this
+    step) and how many events with a target label it has (if the recording has labels).
+    agent: agent name (its tiles and selections); frame: frame configuration whose tiles are used
+    without an agent; targets: labels that count as targets."""
 
     kind = "sink"
     MAX_THREADS = 1
-    PARAMETERS = {"agent": None, "cells": CELLS}
+    PARAMETERS = {"agent": None, "frame": None, "cells": CELLS, "targets": list(TARGET_LABELS)}
 
     def validate(self):
-        if not isinstance(self.params["agent"], str):
-            raise ValueError("step tile_filter_data: agent (name) is required")
+        if self.params["agent"] is None and self.params["frame"] is None:
+            raise ValueError("step tile_filter_data: agent or frame is required")
         self.features: list[np.ndarray] = []
-        self.labels: list[np.ndarray] = []
+        self.selected: list[np.ndarray] = []
+        self.labeled: list[np.ndarray] = []
         self.events: list[np.ndarray] = []
         self.blocks: list[np.ndarray] = []
         self._lock = threading.Lock()
 
     def process(self, item):
-        agent = self.params["agent"]
-        for results in item.results:
-            result = results.get(agent)
-            if result is None or not result.predictions or result.predictions[0].tile is None:
-                continue
-            tiles = [prediction.tile for prediction in result.predictions]
+        agent, frame = self.params["agent"], self.params["frame"]
+        for index, window in enumerate(item.windows):
+            selected = None
+            if agent is not None:
+                results = item.results[index] if index < len(item.results) else {}
+                result = results.get(agent)
+                if result is None or not result.predictions or result.predictions[0].tile is None:
+                    continue
+                tiles = [prediction.tile for prediction in result.predictions]
+                selected = np.array([bool(prediction.selected) for prediction in result.predictions])
+            else:
+                frames = item.frames[index] if index < len(item.frames) else {}
+                current = frames.get(frame)
+                if current is None or not current.tiles:
+                    continue
+                tiles = list(current.tiles)
             block, events = _block(tiles)
             features = features_from_block(block, events, self.params["cells"])
-            labels = np.array([bool(prediction.selected) for prediction in result.predictions])
+            labeled = _label_counts(window, tiles, self.params["targets"])
             with self._lock:
                 self.features.append(features)
-                self.labels.append(labels)
+                self.selected.append(selected if selected is not None else np.full(len(tiles), -1, np.int8))
+                self.labeled.append(labeled if labeled is not None else np.full(len(tiles), -1, np.int64))
                 self.events.append(events)
                 self.blocks.append(np.full(len(tiles), item.index, dtype=np.int64))
         return None
 
 
-def collect_tile_filter_data(workflows, name=None, recordings=None, blocks=None, cpus=None, say: Say = _quiet):
-    """Runs the workflow up to its agent (once per recording) and returns the training data:
-    {"features", "labels", "events", "blocks", "agent", "frame", "configured"}."""
+def expand_recordings(values, files: typing.Optional[int] = None, seed: int = 0) -> list[pathlib.Path]:
+    """Files of recordings given as files, folders (all recordings below them) or glob patterns
+    ("data/train/**/*.h5"); files: a random choice of this many (the same for the same seed)."""
+    paths: list[pathlib.Path] = []
+    for value in values or []:
+        text = str(value)
+        if any(character in text for character in "*?["):
+            paths += [pathlib.Path(match) for match in sorted(glob.glob(text, recursive=True))]
+        elif pathlib.Path(text).is_dir():
+            paths += sorted(path for path in pathlib.Path(text).rglob("*") if path.suffix.lower() in RECORDING_SUFFIXES)
+        else:
+            path = pathlib.Path(text)
+            if not path.exists():
+                raise ValueError(f"recording not found: {path}")
+            paths.append(path)
+    paths = list(dict.fromkeys(path.resolve() for path in paths if path.is_file()))
+    if values and not paths:
+        raise ValueError(f"no recording found in {', '.join(map(str, values))}")
+    if files is not None and files < len(paths):
+        choice = np.random.default_rng(seed).choice(len(paths), int(files), replace=False)
+        paths = [paths[position] for position in sorted(choice)]
+    return paths
+
+
+def collect_tile_filter_data(workflows, name=None, recordings=None, blocks=None, cpus=None, say: Say = _quiet,
+                             target: str = "agent", sample: typing.Optional[int] = None,
+                             targets: typing.Sequence[int] = TARGET_LABELS):
+    """Runs the workflow once per recording and returns the training data: {"features",
+    "selected" (the agent selected the tile; -1: the agent did not run), "labeled" (events with a
+    target label; -1: no labels), "events", "blocks", "agent", "frame", "configured", ...}.
+    target "agent": up to and with its agent; "labels": up to the agent, without it (no model)."""
     from .benchmark import _agents, _frame_config, _model_agent
     from .engine import Workflow, WorkflowConfig, load_workflow_config
     from .thresholds import _agent_step
 
+    if target not in ("agent", "labels"):
+        raise ValueError('target is "agent" or "labels"')
     config = workflows if isinstance(workflows, WorkflowConfig) else load_workflow_config(workflows, name)
     index, agent_name, _ = _agent_step(config)
     agent, frame_name = _model_agent(config, _agents(config))
@@ -329,38 +401,53 @@ def collect_tile_filter_data(workflows, name=None, recordings=None, blocks=None,
     if frame.tiles is None:
         raise ValueError(f"agent {agent_name} works on whole frames ({frame.name} has no tiles): no tile filter")
     sources = [pathlib.Path(path).resolve() for path in (recordings or [])] or [None]
-    parts = {"features": [], "labels": [], "events": [], "blocks": []}
+    keys = ("features", "selected", "labeled", "events", "blocks")
+    parts: dict[str, list] = {key: [] for key in keys}
     offset = 0
-    for source in sources:
+    for number, source in enumerate(sources, 1):
         if source is not None and not source.exists():
             raise ValueError(f"recording not found: {source}")
-        steps = copy.deepcopy(config.steps[: index + 1])
+        steps = copy.deepcopy(config.steps[: index + 1] if target == "agent" else config.steps[:index])
         steps = [step for step in steps if step.get("type") != "tile_filter"]  # train on all tiles
         if source is not None:
             steps[0]["path"] = str(source)
         if blocks:
             steps[0]["max_blocks"] = int(blocks)
-        steps.append({"type": "tile_filter_data", "name": "tile_filter_data", "agent": agent_name})
+        if sample:
+            steps[0]["sample"] = int(sample)
+        steps.append({"type": "tile_filter_data", "name": "tile_filter_data", "targets": [int(t) for t in targets],
+                      **({"agent": agent_name} if target == "agent" else {"frame": frame.name})})
         workflow = Workflow(dataclasses.replace(config, steps=steps, cpus=cpus or config.cpus or "auto"))
-        say(f"Running {config.name} up to agent {agent_name}" + (f" on {source.name}" if source else "") + " ...")
+        what = f"up to agent {agent_name}" if target == "agent" else f"up to the tiles of {frame.name} (labels, no model)"
+        where = f" on {source.name}" + (f" ({number} / {len(sources)})" if len(sources) > 1 else "") if source else ""
+        say(f"Running {config.name} {what}{where} ...")
         workflow.run()
-        steps_found = [instance for stage in workflow._stages for instance in stage.instances
-                       if isinstance(instance, TileFilterDataStep)]
+        instances = [instance for stage in workflow._stages for instance in stage.instances
+                     if isinstance(instance, TileFilterDataStep)]
         count = 0
-        for instance in steps_found:
-            for key in parts:
+        for instance in instances:
+            for key in keys:
                 values = getattr(instance, key)
-                if key == "blocks":
-                    values = [value + offset for value in values]
-                parts[key] += values
-            count += sum(len(values) for values in instance.labels)
+                parts[key] += [value + offset for value in values] if key == "blocks" else values
+            count += sum(len(values) for values in instance.blocks)
         offset += 10**9  # blocks of different recordings stay apart
         say(f"  {count} tiles")
-    data = {key: (np.concatenate(values) if values else np.zeros((0, len(FEATURES)) if key == "features" else 0))
+    data = {key: (np.concatenate(values) if values else (np.zeros((0, len(FEATURES))) if key == "features" else np.zeros(0)))
             for key, values in parts.items()}
     data.update({"agent": agent_name, "frame": frame.name, "configured": int(frame.tiles.min_events),
-                 "workflow": config.name, "recordings": [str(source) for source in sources if source is not None]})
+                 "workflow": config.name, "recordings": [str(source) for source in sources if source is not None],
+                 "target": target, "targets": [int(t) for t in targets]})
     return data
+
+
+def _targets_of(data: dict, target: str, min_label_events: int) -> np.ndarray:
+    if target == "agent":
+        if not len(data["selected"]) or (data["selected"] < 0).any():
+            raise ValueError("the agent did not run for these tiles")
+        return data["selected"].astype(bool)
+    if not len(data["labeled"]) or (data["labeled"] < 0).any():
+        raise ValueError("the recordings have no labels (column l): use target agent")
+    return data["labeled"] >= min_label_events
 
 
 def train_tile_filter(
@@ -376,17 +463,31 @@ def train_tile_filter(
     epochs: int = 60,
     data: typing.Optional[dict] = None,
     say: Say = _quiet,
+    target: str = "agent",
+    targets: typing.Sequence[int] = TARGET_LABELS,
+    min_label_events: int = 1,
+    sample: typing.Optional[int] = None,
+    files: typing.Optional[int] = None,
+    validation_recordings: typing.Optional[typing.Sequence] = None,
+    validation_data: typing.Optional[dict] = None,
 ) -> dict[str, typing.Any]:
     """Trains a tile filter for the agent of a workflow (see the module documentation).
 
-    recordings: recordings to learn from (None: the workflow's source); the last validation share
-    of the blocks (in time order, per recording) checks the filter and sets its threshold.
-    recall: share of the tiles the agent selects that the filter must keep (default 0.995).
-    output: path of the filter (.json; None: not saved). data: training data from
+    recordings: recordings to learn from: files, folders or glob patterns (None: the workflow's
+    source); files: a random choice of this many; sample: only this many blocks per recording,
+    spread over its whole length (else blocks: the first blocks).
+    target: what the filter learns to keep: "agent" (the tiles the agent selects; runs the model)
+    or "labels" (tiles with at least min_label_events events labeled with one of targets, default
+    2 = insect; no model, the recordings need the label column l).
+    validation_recordings: recordings the model never saw in training (for instance a validation
+    recording): the workflow runs there with its agent, and the threshold is chosen so that recall
+    of the tiles the agent selects there are kept. Without them, the last validation share of the
+    blocks of each training recording is held out and checked against the target.
+    output: path of the filter (.json; None: not saved). data / validation_data: training data from
     collect_tile_filter_data (skips running the workflow).
 
-    Returns the report: {"filter" (path), "recall", "threshold", "train", "validation"
-    (tiles, selected, kept share, recall, compared with min_events at the same recall), ...}.
+    Returns the report: {"filter" (path), "threshold", "train", "validation" (tiles, targets, kept
+    share, recall, compared with min_events at the same recall), "validation_labels", ...}.
     """
     from .._version import version_string
 
@@ -394,87 +495,143 @@ def train_tile_filter(
         raise ValueError("recall must be between 0 and 1")
     if not 0 < validation < 1:
         raise ValueError("validation must be between 0 and 1")
+    if target not in ("agent", "labels"):
+        raise ValueError('target is "agent" or "labels"')
     if data is None:
-        data = collect_tile_filter_data(workflows, name, recordings, blocks, cpus, say)
-    features, labels, events, block_ids = data["features"], data["labels"].astype(bool), data["events"], data["blocks"]
+        paths = expand_recordings(recordings, files) if recordings else None
+        data = collect_tile_filter_data(workflows, name, paths, blocks, cpus, say, target=target, sample=sample,
+                                        targets=targets)
+    target = data.get("target", target)
+    features, events, block_ids = data["features"], data["events"], data["blocks"]
+    labels = _targets_of(data, target, min_label_events)
+    noun = "selected by the agent" if target == "agent" else "with target labels"
     if len(labels) < 50 or labels.sum() < 10:
-        raise ValueError(f"too little to learn from: {len(labels)} tiles, {int(labels.sum())} selected by the agent "
+        raise ValueError(f"too little to learn from: {len(labels)} tiles, {int(labels.sum())} {noun} "
                          "(use more or longer recordings)")
-    # the last blocks (in time) of each recording check the filter
-    unique = np.unique(block_ids)
-    recording_of = unique // 10**9
-    held = set()
-    for recording in np.unique(recording_of):
-        ids = unique[recording_of == recording]
-        held.update(ids[int(len(ids) * (1 - validation)) :].tolist())
-    is_validation = np.isin(block_ids, list(held))
-    if not labels[is_validation].any() or not labels[~is_validation].any():
-        is_validation = np.random.default_rng(0).random(len(labels)) < validation  # too few blocks: random tiles
+    if validation_data is None and validation_recordings:
+        validation_data = collect_tile_filter_data(workflows, name, expand_recordings(validation_recordings), None,
+                                                   cpus, say, target="agent", targets=targets)
+    if validation_data is not None:  # train on everything, check on recordings the model never saw
+        is_validation = np.zeros(len(labels), bool)
+    else:  # the last blocks (in time) of each recording check the filter
+        unique = np.unique(block_ids)
+        recording_of = unique // 10**9
+        held = set()
+        for recording in np.unique(recording_of):
+            ids = unique[recording_of == recording]
+            held.update(ids[int(len(ids) * (1 - validation)) :].tolist())
+        is_validation = np.isin(block_ids, list(held))
+        if not labels[is_validation].any() or not labels[~is_validation].any():
+            is_validation = np.random.default_rng(0).random(len(labels)) < validation  # too few blocks: random tiles
     train_x, train_y = features[~is_validation], labels[~is_validation]
-    say(f"Training on {len(train_y)} tiles ({int(train_y.sum())} selected), checking on {int(is_validation.sum())} ...")
+    checking = (f"checking on {len(validation_data['blocks'])} tiles of the validation recordings"
+                if validation_data is not None else f"checking on {int(is_validation.sum())} held-out tiles")
+    say(f"Training on {len(train_y)} tiles ({int(train_y.sum())} {noun}), {checking} ...")
     model = fit_mlp(train_x, train_y, hidden=hidden, epochs=epochs)
-    validation_scores = model.scores(features[is_validation])
-    model.threshold = threshold_for_recall(validation_scores, labels[is_validation], recall)
 
-    def summary(mask: np.ndarray) -> dict:
-        kept = model.scores(features[mask]) >= model.threshold
-        y = labels[mask]
+    check_agent = check_labels = None
+    if validation_data is not None:
+        check_x, check_events = validation_data["features"], validation_data["events"]
+        check_agent = _targets_of(validation_data, "agent", min_label_events)
+        if len(validation_data["labeled"]) and (validation_data["labeled"] >= 0).all():
+            check_labels = validation_data["labeled"] >= min_label_events
+        # the threshold follows what the filter learned: the labels if the validation recordings have them
+        basis = "labels" if target == "labels" and check_labels is not None and check_labels.any() else "agent"
+        check_y = check_labels if basis == "labels" else check_agent
+        if not check_y.any():
+            raise ValueError("the agent selected no tile in the validation recordings: nothing to check")
+    else:
+        check_x, check_events, check_y = features[is_validation], events[is_validation], labels[is_validation]
+        basis = target
+    model.threshold = threshold_for_recall(model.scores(check_x), check_y, recall)
+
+    def summary(x: np.ndarray, y: np.ndarray, counts: np.ndarray) -> dict:
+        kept = model.scores(x) >= model.threshold
+        reached = (kept & y).sum() / max(y.sum(), 1)
         # a plain event threshold with at least the same recall
-        event_threshold = threshold_for_recall(events[mask], y, max(recall, (kept & y).sum() / max(y.sum(), 1)))
-        by_events = events[mask] >= event_threshold
+        event_threshold = threshold_for_recall(counts, y, max(recall, reached)) if y.any() else 0
+        by_events = counts >= event_threshold
         return {
-            "tiles": int(mask.sum()), "selected": int(y.sum()),
-            "kept": round(float(kept.mean()), 4), "recall": round(float((kept & y).sum() / max(y.sum(), 1)), 4),
+            "tiles": int(len(y)), "selected": int(y.sum()),
+            "kept": round(float(kept.mean()), 4) if len(y) else 0.0, "recall": round(float(reached), 4),
             "dropped_selected": int((~kept & y).sum()),
-            "min_events_same_recall": int(event_threshold), "kept_by_min_events": round(float(by_events.mean()), 4),
+            "min_events_same_recall": int(event_threshold),
+            "kept_by_min_events": round(float(by_events.mean()), 4) if len(y) else 0.0,
         }
 
     report = {
         "date": datetime.datetime.now().isoformat(timespec="seconds"), "openNVE": version_string(),
         "workflow": data.get("workflow"), "agent": data.get("agent"), "frame": data.get("frame"),
-        "recordings": data.get("recordings"), "recall_target": recall, "threshold": round(model.threshold, 6),
-        "train": summary(~is_validation), "validation": summary(is_validation), "filter": None,
+        "recordings": data.get("recordings"), "target": target, "targets": data.get("targets", list(targets)),
+        "min_label_events": min_label_events, "recall_target": recall, "threshold": round(model.threshold, 6),
+        "train": summary(train_x, train_y, events[~is_validation]),
+        "validation": summary(check_x, check_y, check_events), "validation_basis": basis,
+        "validation_recordings": validation_data.get("recordings") if validation_data is not None else None,
+        "validation_agent": summary(check_x, check_agent, check_events) if check_agent is not None else None,
+        "validation_labels": summary(check_x, check_labels, check_events) if check_labels is not None and check_labels.any()
+        else None,
+        "filter": None,
     }
-    model.info = {key: report[key] for key in ("date", "workflow", "agent", "frame", "recall_target", "validation")}
+    model.info = {key: report[key] for key in ("date", "workflow", "agent", "frame", "target", "recall_target", "validation")}
     report["step_filter"] = None
     if output is not None:
         saved = model.save(output)
         report["filter"] = str(saved)
         report["step_filter"] = str(saved)
-        if workflows is not None:  # the step resolves the path relative to the workflows file
-            try:
+        if isinstance(workflows, (str, os.PathLike)):
+            try:  # the step resolves the path relative to the workflows file
                 base = pathlib.Path(workflows).resolve().parent
                 report["step_filter"] = pathlib.Path(os.path.relpath(pathlib.Path(saved).resolve(), base)).as_posix()
             except (ValueError, OSError):  # another drive on Windows
                 report["step_filter"] = str(pathlib.Path(saved).resolve())
     share = float(labels.mean())
     report["warning"] = (
-        "the agent selected almost every tile: there is little to learn about which tiles to drop"
-        if share > 0.95 else None)
+        (("the agent selected" if target == "agent" else "target labels are in") +
+         " almost every tile: there is little to learn about which tiles to drop") if share > 0.95 else None)
     report["model"] = model
     return report
 
 
 def tile_filter_report(report: dict[str, typing.Any]) -> str:
+    target = report.get("target", "agent")
     lines = [f"openNVE tile filter, {report.get('date', '')}, workflow {report.get('workflow')}, agent {report.get('agent')}"]
-    for name in ("train", "validation"):
-        part = report[name]
+    if target == "labels":
+        lines.append(f"Learned from the labels: a tile is a target with at least {report.get('min_label_events', 1)} "
+                     f"event(s) labeled {', '.join(map(str, report.get('targets', [])))}.")
+    external = bool(report.get("validation_recordings"))
+    rows = [("train", report["train"], "selected by the agent" if target == "agent" else "with target labels")]
+    if external:
+        names = ", ".join(pathlib.Path(path).name for path in report["validation_recordings"])
+        lines.append(f"Checked on recordings not used in training ({names}), with the agent.")
+        if report.get("validation_labels"):
+            rows.append(("valid. lab.", report["validation_labels"], "with target labels"))
+        rows.append(("valid. agent", report["validation_agent"], "selected by the agent"))
+    else:
+        rows.append(("validation", report["validation"], rows[0][2]))
+    for name, part, noun in rows:
         lines.append(
-            f"  {name:<10} {part['tiles']:>8} tiles, {part['selected']:>6} selected by the agent: the filter keeps "
-            f"{part['kept'] * 100:5.1f} % of the tiles and {part['recall'] * 100:6.2f} % of the selected "
+            f"  {name:<12} {part['tiles']:>8} tiles, {part['selected']:>6} {noun}: the filter keeps "
+            f"{part['kept'] * 100:5.1f} % of the tiles and {part['recall'] * 100:6.2f} % of these "
             f"({part['dropped_selected']} dropped)")
     part = report["validation"]
-    lines.append(f"\nModel work with the filter: {part['kept'] * 100:.1f} % of the tiles (held-out blocks); "
+    where = "validation recordings" if external else "held-out blocks"
+    lines.append(f"\nModel work with the filter: {part['kept'] * 100:.1f} % of the tiles ({where}); "
                  f"min_events {part['min_events_same_recall']} would keep {part['kept_by_min_events'] * 100:.1f} % "
                  f"for the same recall.")
-    lines.append(f"Threshold {report['threshold']:.4g} (recall target {report['recall_target'] * 100:g} %).")
+    basis = ("the labeled tiles" if report.get("validation_basis") == "labels" else "the tiles the agent selects")
+    lines.append(f"Threshold {report['threshold']:.4g} (recall target {report['recall_target'] * 100:g} % of {basis}"
+                 + (" in the validation recordings)." if external else ")."))
+    agent_part = report.get("validation_agent")
+    if external and report.get("validation_basis") == "labels" and agent_part:
+        lines.append(f"Of the tiles the agent selects there, the filter keeps {agent_part['recall'] * 100:.2f} %: "
+                     "the others are mostly the agent's false alarms (check with evaluate).")
     if report.get("warning"):
         lines.append(f"Warning: {report['warning']}.")
     if report.get("filter"):
         lines.append(f"\nSaved: {report['filter']}")
         lines.append("Use it in the workflow, before the agent step: "
                      f'{{"type": "tile_filter", "filter": "{report.get("step_filter") or report["filter"]}"}}')
-    lines.append("The filter learns what the agent finds: check the workflow with it on a labeled recording (evaluate).")
+    lines.append("Check the workflow with the filter on a labeled recording (evaluate) and compare the time (benchmark-workflow).")
     return "\n".join(lines)
 
 

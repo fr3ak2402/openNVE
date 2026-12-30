@@ -27,8 +27,14 @@ steps, the tile threshold analysis.
   about 0.5 ms per frame of 100 tiles. Unlike a higher `min_events`, it keeps small insects with
   few events and drops tiles of scattered noise.
 - `opennve tile-filter train workflows.json` (`opennve.train_tile_filter()`) trains it from what
-  the agent finds on one or more recordings and chooses the threshold on held-out blocks for a
-  recall target (default 99.5 % of the selected tiles); the report compares with `min_events`.
+  the agent selects (`--target agent`) or from the labels of the recordings (`--target labels`,
+  default label 2; no model needed, quick on large training data), and chooses the threshold for a
+  recall target (default 99.5 %) on recordings not used in training (`--validation-recording`,
+  with the agent; the report shows the labeled tiles and the agent's selections kept) or on
+  held-out blocks; the report compares with `min_events`. `--recording` takes files, folders and
+  glob patterns, `--files N` a random choice, `--sample N` blocks spread over each file.
+- Recording sources: `"sample": N` reads only N blocks per file, evenly spread over its length
+  (HDF5 files jump there directly).
 
 ### Apple Neural Engine
 

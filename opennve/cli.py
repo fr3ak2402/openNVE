@@ -272,8 +272,12 @@ def _tile_filter(args) -> int:
     from .workflows import tile_filter_report, train_tile_filter
 
     try:
+        targets = [int(value) for value in args.labels.split(",") if value.strip()] if args.labels else [2]
         report = train_tile_filter(args.workflows, args.workflow, recordings=args.recording or None,
                                    output=args.output, recall=args.recall, blocks=args.blocks, cpus=args.cpus,
+                                   target=args.target, targets=targets, min_label_events=args.min_label_events,
+                                   sample=args.sample, files=args.files,
+                                   validation_recordings=args.validation_recording or None,
                                    say=(lambda line: None) if args.json else print)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -830,13 +834,31 @@ def main(argv=None) -> int:
 
     command = commands.add_parser(
         "tile-filter", help="train a small, fast filter that decides which tiles go to the agent's model",
-        epilog="example: opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 "
-               "data/b.h5 --output models/tile_filter.json",
+        epilog="examples: opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 "
+               "data/b.h5 --output models/tile_filter.json\n"
+               "  opennve tile-filter train config/workflows.json --target labels --recording 'data/train/**/*.h5' "
+               "--files 200 --sample 100 --validation-recording data/val_r_mixed_medium.h5",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     command.add_argument("action", choices=("train",), help="train: learn the filter from the agent's results")
     command.add_argument("workflows", help="workflow configuration file (workflows.json)")
     command.add_argument("--workflow", help="workflow name (default: the default workflow)")
-    command.add_argument("--recording", nargs="+", help="recordings to learn from (default: the workflow's source)")
+    command.add_argument("--recording", nargs="+", action="extend",
+                         help="recordings to learn from: files, folders or glob patterns in quotes, for instance "
+                              "'data/train/**/*.h5' (default: the workflow's source)")
+    command.add_argument("--target", choices=("agent", "labels"), default="agent",
+                         help="what the filter learns to keep: agent = the tiles the agent selects (runs the model); "
+                              "labels = tiles with labeled target events (no model; needs the label column l)")
+    command.add_argument("--labels", help="labels that are targets with --target labels, comma separated (default 2)")
+    command.add_argument("--min-label-events", type=int, default=1,
+                         help="target events a tile needs to count as a target with --target labels (default 1)")
+    command.add_argument("--files", type=int, help="a random choice of this many recordings (the same every time)")
+    command.add_argument("--sample", type=int,
+                         help="only this many blocks per recording, spread over its whole length (HDF5 files jump "
+                              "there directly)")
+    command.add_argument("--validation-recording", nargs="+", action="extend",
+                         help="recordings not used in training: the workflow runs there with its agent and the "
+                              "threshold is chosen there (default: the last 20 %% of the blocks of each recording)")
     command.add_argument("--output", default="models/tile_filter.json",
                          help="the filter (default models/tile_filter.json)")
     command.add_argument("--recall", type=float, default=0.995,
