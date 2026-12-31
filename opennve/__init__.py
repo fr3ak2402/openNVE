@@ -132,6 +132,8 @@ from .networks import (
     inspect_network,
     network_report,
     transfer_weights,
+    train_network,
+    train_report,
 )
 # usage of CPU, GPU and RAM (benchmarks)
 from .monitor import UsageMonitor, usage_text
@@ -140,8 +142,13 @@ from .evaluation import EvaluationReport, evaluate_events, read_predictions
 # workflows
 from .workflows import (
     Step,
+    analyze_tile_thresholds,
+    TileFilter,
+    train_tile_filter,
+    tile_filter_report,
     benchmark_workflow,
     benchmark_workflow_report,
+    tile_thresholds_report,
     WorkItem,
     Workflow,
     WorkflowConfig,
@@ -252,6 +259,11 @@ __all__ = [
     "benchmark_agent",
     "benchmark_report",
     "benchmark_workflow",
+    "analyze_tile_thresholds",
+    "tile_thresholds_report",
+    "TileFilter",
+    "train_tile_filter",
+    "tile_filter_report",
     "evaluate_events",
     "UsageMonitor",
     "usage_text",
@@ -285,6 +297,8 @@ __all__ = [
     "register_lambda",
     "register_weight_transfer",
     "transfer_weights",
+    "train_network",
+    "train_report",
     "inspect_network",
     "network_report",
     "representative_dataset",

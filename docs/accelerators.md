@@ -434,6 +434,17 @@ the model on the DPU.
 
 ## Limits
 
+- **A GPU that cannot work:** on some boards LiteRT offers a GPU (its WebGPU library is installed)
+  that ends the program when it is tried instead of raising an error, for instance on an AMD Kria
+  KV260 (Cortex-A53, Mali-400 without Vulkan: "Illegal instruction"). Before the first GPU agent
+  openNVE therefore runs a tiny model on the GPU **in a child process**, once per computer (the
+  result is kept in `~/.cache/opennve/gpu_probe.json`, per LiteRT version, Python, kernel and GPU
+  devices). If the child crashes, hangs or fails, the GPU counts as not usable: `opennve system`
+  says "GPU via WebGPU not usable (…)", `benchmark-workflow` leaves out the GPU settings, and
+  `"device": "gpu"` falls back to the CPU like any unusable accelerator. Delete the file to check
+  again (after a driver update, for instance); `OPENNVE_GPU_PROBE=0` skips the check. Display
+  controllers with a DRM driver of their own (`zynqmp-display` of the Kria boards, i.MX, Rockchip,
+  Allwinner, TI and others) are not listed as GPUs.
 - **TensorFlow in the same program:** the LiteRT GPU accelerator crashes in a program that has
   loaded TensorFlow. If TensorFlow is loaded (Keras agents, training), GPU agents fall back to the
   CPU. Use `.tflite` models only, or separate programs.
@@ -450,5 +461,9 @@ the model on the DPU.
   `opennve compile` makes them on Linux x86_64 with Vitis AI 3.5 (see [AMD Kria DPU](#amd-kria-dpu)). Not tested on a Kria
   board yet.
 - The **Apple Neural Engine** needs Core ML models.
+- **int8 models on the Apple Neural Engine:** Core AI does not reject them, Apple's runtime ends
+  the program ("Failed to create an iosurface for ANE region output"). openNVE therefore does not
+  give int8 models to the Neural Engine (`"device": "npu"` falls back like any unusable
+  accelerator); use the float model there, the Neural Engine computes in float16 anyway.
 - `fp16` on the GPU can change the class of single pixels close to a decision boundary;
   `"gpu_precision": "fp32"` gives the results of the CPU.

@@ -8,7 +8,76 @@ A major version: openNVE now needs LiteRT 2.5 (`ai-edge-litert>=2.5`), and GPU /
 more threads and larger batches by default, so workflows run differently than with 1.x without a
 change to their configuration (much faster on a GPU: a Mac Studio M4 Max went from 56 s to 20 s
 for the same recording). New: the Apple Neural Engine, rain detection, profiling of the workflow
-steps.
+steps, the tile threshold analysis.
+
+### Tile thresholds
+
+- `opennve tile-thresholds workflows.json` (`opennve.analyze_tile_thresholds()`): how a higher
+  tile threshold (`"min_events"`) would save model work and what it would lose. Runs the workflow
+  once up to its agent, notes every tile's event count and what the agent found, and computes for
+  each threshold the tiles left (the model's work), the selected tiles and target pixels lost, the
+  blocks the `require` step would drop and the windows left without tiles, with suggestions (the
+  highest threshold that loses nothing, no block, or at most 1 % of the detections).
+
+### Small_UNet and opennve train
+
+- New architecture **`Small_UNet`** (`Network.build("Small_UNet", ...)`): a small U-Net of standard
+  Keras layers (16 filters, 3 levels, 3 × 3 convolutions by default; with 8 filters 57 M
+  multiply-adds per 80 × 80 tile, against 1528 M of a UNet with 32 / 4 / 4 × 4).
+- **`opennve train`** (`opennve.train_network()`): trains a new network for an agent from
+  labeled HDF5 recordings (tiles of random windows, also of files of hundreds of GB) and / or a
+  larger teacher network: the labels decide the target class, the teacher the other classes
+  (`--target both`), or labels / teacher alone. Checks every epoch on held-out tiles against the
+  labels and the teacher, keeps the best, and writes `.keras`, `.tflite`, `_float16.tflite` and
+  `_int8.tflite`; the report compares the multiply-adds with the agent's model.
+- New architecture **`Small_MNet`**: the layout of the Small_UNet with MobileNet-style depthwise
+  separable convolutions (ReLU6, bilinear upsampling by default); with 12 filters 27 M multiply-adds
+  per 80 × 80 tile, about twice the filters of a Small_UNet for the same computation
+  (`opennve train --network Small_MNet`).
+- New architecture **`Small_HNet`**: full convolutions at full resolution as in the Small_UNet,
+  separable convolutions in the deeper levels as in the Small_MNet (16 / 32 filters, 4 levels by
+  default); about as fast as a Small_UNet with 8 filters on a CPU (`opennve train --network Small_HNet`).
+- `Small_UNet` options `stem_stride` (2 or 4: a strided convolution first, the U-Net on the smaller
+  image) and `stem_head` (`"bilinear"` upsampling of the output, or `"refine"`: a transposed
+  convolution and the output convolution together with the input). Small networks on a CPU cost
+  mostly per pixel: 16 filters with `stem_stride=2` take about 0.4 times the time of 8 filters
+  without (`opennve train --set stem_stride=2`).
+- `tflite_multiply_adds()` (`opennve.networks.small_unet`): the computation of a `.tflite` model.
+- Against false alarms: `--hard-negatives` (default 0.5: half of the tiles without an object are
+  the busiest of their window), `--tile-weight` (default 1: a loss per tile on its highest target
+  probability), `--target-weight` default 1 and `--target-share` default 0.3; the report shows
+  the share of marked tiles.
+
+### GPUs that cannot work
+
+- Before the first GPU agent openNVE runs a tiny model on the GPU in a child process, once per
+  computer (cached in `~/.cache/opennve/gpu_probe.json`): a GPU whose test crashes, hangs or fails
+  (AMD Kria KV260: "Illegal instruction" in LiteRT's WebGPU path) counts as not usable, so
+  `"device": "gpu"` falls back to the CPU instead of ending the program, `benchmark-workflow`
+  leaves out the GPU settings and `opennve system` says why. `OPENNVE_GPU_PROBE=0` skips it.
+- Display controllers (`zynqmp-display` and others) are no longer listed as GPUs.
+- int8 models are not given to the Apple Neural Engine: Core AI accepted them and Apple's runtime
+  then ended the program ("Failed to create an iosurface for ANE region output").
+
+### Tile filter
+
+- New workflow step `tile_filter`: a small learned filter in front of the agent drops tiles in
+  which the agent would find nothing. Nine numbers per tile from its events (count, active and
+  dense cells, concentration, clustering, spread, ON share) and a tiny network (9 → 16 → 1, numpy);
+  about 0.5 ms per frame of 100 tiles. Unlike a higher `min_events`, it keeps small insects with
+  few events and drops tiles of scattered noise.
+- `opennve tile-filter train workflows.json` (`opennve.train_tile_filter()`) trains it from what
+  the agent selects (`--target agent`) or from the labels of the recordings (`--target labels`,
+  default label 2; no model needed, quick on large training data), and chooses the threshold for a
+  recall target (default 99.5 %) on recordings not used in training (`--validation-recording`,
+  with the agent; the report shows the labeled tiles and the agent's selections kept) or on
+  held-out blocks; the report compares with `min_events`. `--validation-labels` gives the target
+  labels of validation recordings that are coded differently from the training data. `--recording` takes files, folders and
+  glob patterns, `--files N` a random choice, `--sample N` blocks spread over each file.
+- `TileFilter.apply(frame)` removes the rejected tiles from a frame (used by the step and by
+  NeuroFlow's live view).
+- Recording sources: `"sample": N` reads only N blocks per file, evenly spread over its length
+  (HDF5 files jump there directly).
 
 ### Apple Neural Engine
 

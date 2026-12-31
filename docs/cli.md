@@ -153,6 +153,109 @@ asking for help with the speed.
 | `--output` | Folder for `benchmark_<date>_<time>/` (default `output`) |
 | `--json` | Print the report as JSON |
 
+## `opennve tile-thresholds <workflows.json>`
+
+How a higher tile threshold would change a workflow. A tile goes to the model only if it has at
+least `min_events` events (frame configuration, `"tiles": {"size": 80, "min_events": 1}`); a
+higher threshold sends fewer tiles to the model, but detections in the dropped tiles are lost.
+The command runs the workflow once up to its agent, notes every tile's event count and what the
+agent found in it, and computes for each threshold:
+
+```bash
+opennve tile-thresholds config/workflows.json --workflow insects --recording data/val_r_mixed_medium.h5
+opennve tile-thresholds config/workflows.json --thresholds 2,5,10,20 --blocks 200
+```
+
+Output (the numbers are only an illustration):
+
+```
+min_events     tiles model work   saved  selected lost  pixels lost  blocks lost  empty windows
+         1    156140     100.0%    0.0%      0   0.00%        0.00%            0              0
+        10     98113      62.8%   37.2%      3   0.04%        0.01%            0            112
+        ...
+Highest threshold with no block lost: min_events 10 (model work 62.8 %)
+```
+
+- **model work**: tiles that go to the model, compared with the configured threshold; the agent
+  step takes about as much less time.
+- **selected lost**: tiles in which the agent found something (selected predictions), below the
+  threshold; **pixels lost**: their target pixels.
+- **blocks lost**: blocks the workflow's `require` step kept and would drop (with its
+  `min_windows` and `min_pixels`).
+- **empty windows**: windows without any tile left: no model call at all.
+- Suggestions: the highest threshold that loses nothing, that loses no block, and that loses no
+  block and at most 1 % of the selected tiles.
+
+The numbers compare with what the model found, not with the truth: check a threshold with a
+labeled recording (`opennve evaluate`). Thresholds below the configured one cannot be computed
+(the model never saw those tiles); run with `"min_events": 1` to see all. `--output` (default
+`output`) gets `tile_thresholds_<date>_<time>/` with `report.json` and `report.txt`;
+`opennve.analyze_tile_thresholds()` returns the report.
+
+## `opennve tile-filter train <workflows.json>`
+
+Trains the [`tile_filter` step](workflows.md#processing): a small network in front of the agent
+that drops the tiles in which the agent finds nothing. Per tile it notes nine numbers from the
+events and learns which tiles to keep, either
+
+- **from the agent** (`--target agent`, default): the tiles the agent selects. The workflow runs
+  up to and with its agent, so the model runs on every training tile.
+- **from the labels** (`--target labels`): the tiles with at least `--min-label-events` (default
+  1) events labeled with one of `--labels` (default `2` = insect; 0 = void and 1 = noise are not
+  targets). The workflow runs only up to the tiles, **without the model**: much quicker on large
+  training data, and the filter learns the truth instead of the agent's mistakes. The recordings
+  need the label column `l`.
+
+The threshold is chosen so that at least `--recall` (default 0.995) of the targets are kept:
+
+- with `--validation-recording` on recordings that were **not** used in training (for instance
+  the validation recordings of the U-Net). The workflow runs there with its agent; with
+  `--target labels` and labels in those recordings the threshold follows the labels, otherwise
+  the tiles the agent selects. The report shows both: the labeled tiles kept and the share of the
+  agent's selections kept (the rest are mostly its false alarms). If the validation recordings
+  code their labels differently from the training data (for instance `1` = insect in a
+  foreground segmentation set, `2` = insect with `1` = noise in the validation recording), give
+  theirs with `--validation-labels`: `--labels 1 --validation-labels 2`.
+- without it on the last 20 % of the blocks of each training recording.
+
+```bash
+# large labeled training data: 200 random files, 100 blocks from each, checked on a validation recording
+opennve tile-filter train config/workflows.json --target labels --recording "data/train/**/*.h5" \
+  --files 200 --sample 100 --validation-recording data/val_r_mixed_medium.h5
+
+# from what the agent finds, on two recordings
+opennve tile-filter train config/workflows.json --workflow insects --recording data/a.h5 data/b.h5
+```
+
+```
+Learned from the labels: a tile is a target with at least 1 event(s) labeled 2.
+Checked on recordings not used in training (val_r_mixed_medium.h5), with the agent.
+  train          960000 tiles,  41210 with target labels: the filter keeps  22.1 % of the tiles and  99.55 % of these (185 dropped)
+  valid. lab.    156140 tiles,   6120 with target labels: the filter keeps  21.4 % of the tiles and  99.51 % of these (30 dropped)
+  valid. agent   156140 tiles,   7344 selected by the agent: the filter keeps  21.4 % of the tiles and  93.10 % of these (507 dropped)
+Model work with the filter: 21.4 % of the tiles (validation recordings); min_events 17 would keep 88.0 % for the same recall.
+Use it in the workflow, before the agent step: {"type": "tile_filter", "filter": "../models/tile_filter.json"}
+```
+
+(the numbers are only an illustration). A small, well spread sample is enough: the filter has
+about 180 parameters, so many files with few blocks each (`--files`, `--sample`) teach it more
+than many blocks of a few files. `--recording` takes files, folders (all `.h5` / `.hdf5` / `.raw`
+below them) and glob patterns in quotes (`**` for any subfolder); `--files N` picks N of them at
+random (the same ones every time); `--sample N` reads N blocks per file, spread over its whole
+length (HDF5 files jump there directly; `--blocks N` instead reads the first N). Check the
+workflow with the filter on a labeled recording (`opennve evaluate`) and compare the time
+(`opennve benchmark-workflow`). Other options: `--workflow`, `--output` (default
+`models/tile_filter.json` in the current folder; the printed step has the path relative to the
+workflows file), `--cpus`, `--json`. `opennve.train_tile_filter()` returns the report.
+
+## `opennve train <agents.json>`
+
+Trains a new, smaller network (default `Small_UNet`) for an agent from labeled HDF5 recordings and / or its larger network (the teacher), and writes it as `.keras`, `.tflite`, `_float16.tflite` and `_int8.tflite`. See [Training a smaller network](networks.md#training-a-smaller-network-opennve-train).
+
+```sh
+opennve train config/agents.json --agent prototyp_float16 --frames config/frames.json --data "data/train/*.h5" --labels 1 --teacher models/unet_trained.keras --output models/small_unet
+```
+
 ## `opennve quantize <agents.json>`
 
 int8 TensorFlow Lite model of an agent's Keras model, calibrated (or with `--qat` trained) with

@@ -230,6 +230,17 @@ def _quantization(data: bytes) -> dict[int, tuple[float, int]]:
     return result
 
 
+def integer_model(data: bytes) -> bool:
+    """Whether a .tflite model computes with 8 bit integers (int8 / uint8 tensors in its main
+    subgraph, as made by int8 quantization)."""
+    from ai_edge_litert import schema_py_generated as schema
+
+    model = schema.Model.GetRootAsModel(data, 0)
+    subgraph = model.Subgraphs(0)
+    integer = (schema.TensorType.INT8, schema.TensorType.UINT8)
+    return any(subgraph.Tensors(index).Type() in integer for index in range(subgraph.TensorsLength()))
+
+
 # ------------------------------------------------------------------ backend
 
 
@@ -373,6 +384,12 @@ class CompiledModelBackend(Backend):
                 state = _coreai.status()
                 if not state["available"]:
                     raise AcceleratorUnavailable(f"NPU: {state['reason']}")
+                if integer_model(data):
+                    # Core AI does not reject int8 models: Apple's runtime ends the program
+                    # ("Failed to create an iosurface for ANE region output")
+                    raise AcceleratorUnavailable(
+                        f"NPU: {os.path.basename(os.fspath(path))} is an int8 model: the Apple Neural Engine "
+                        "(Core AI) cannot run it, use the float model (it computes in float16 there)")
                 try:
                     data = _coreai.compile_for_neural_engine(data, gpu_precision, allow_cpu=cpu_fallback)
                 except _coreai.CoreAiError as error:
@@ -393,6 +410,13 @@ class CompiledModelBackend(Backend):
         if device == "gpu" and "tensorflow" in __import__("sys").modules:
             # TensorFlow and the LiteRT GPU accelerator crash in the same process
             raise AcceleratorUnavailable("GPU: not usable in a program that has loaded TensorFlow (use .tflite models only)")
+        if device == "gpu":
+            # some boards offer a GPU that ends the process when it is tried: checked once in a child
+            from ._gpu_probe import gpu_probe
+
+            probe = gpu_probe()
+            if not probe["usable"]:
+                raise AcceleratorUnavailable(f"GPU: not usable on this computer: {probe['reason']}")
         _quiet_exit()
         reason = None
         with _QuietStderr():  # also while the error (and the half-created model) is released
@@ -538,7 +562,9 @@ def litert_accelerators() -> dict[str, typing.Any]:
     OpenVINO, Qualcomm, MediaTek, Google Tensor; Apple Core AI on a Mac with Apple silicon):
     {"name", "sdk_installed", "install"} (the runtime SDK of the vendor is a separate package,
     "install" names it; for Apple "sdk_installed" also needs macOS 27, "reason" says what is
-    missing)."""
+    missing).
+    gpu_usable: whether the GPU accelerator can run a model on this computer, checked once in a
+    child process (opennve.agents._gpu_probe; None without a GPU accelerator), gpu_reason: why not."""
     import importlib.metadata
     import importlib.util
     import pathlib
@@ -573,4 +599,11 @@ def litert_accelerators() -> dict[str, typing.Any]:
         state = _coreai.status()
         npu.append({"name": _coreai.NAME, "sdk_installed": state["available"], "install": _coreai.INSTALL,
                     "reason": state["reason"]})
-    return {"version": version, "compiled_model": compiled_model_available(), "gpu": gpu, "npu": npu}
+    result = {"version": version, "compiled_model": compiled_model_available(), "gpu": gpu, "npu": npu,
+              "gpu_usable": None, "gpu_reason": None}
+    if gpu and result["compiled_model"]:
+        from ._gpu_probe import gpu_probe
+
+        probe = gpu_probe()
+        result["gpu_usable"], result["gpu_reason"] = probe["usable"], probe["reason"]
+    return result

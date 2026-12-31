@@ -390,6 +390,7 @@ def test_system_info_memory_and_devices(tmp_path, monkeypatch):
     link("drm", "card0", device("amd", "amdgpu", "0x1002", mem_info_vram_total=str(8 * 1024**3)))
     (tmp_path / "sys/class/drm/card0-HDMI-A-1").mkdir()
     link("drm", "card1", device("v3d", "v3d"))
+    link("drm", "card2", device("display", "zynqmp-display"))  # Kria: a display controller, no GPU
     link("accel", "accel0", device("npu", "intel_vpu", "0x8086"))
     (tmp_path / "dev").mkdir()
     (tmp_path / "dev/hailo0").write_text("")

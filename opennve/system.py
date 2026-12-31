@@ -312,6 +312,14 @@ _SOC_GPUS = {
 _VIRTUAL_GPU_DRIVERS = {"simple-framebuffer", "simpledrm", "vkms", "virtio_gpu", "virtio-pci", "bochs-drm", "bochs",
                         "qxl", "hyperv_drm", "hyperv_fb", "vmwgfx", "vboxvideo", "cirrus", "cirrus-qemu", "ast",
                         "mgag200", "xen-fbfront"}
+# display controllers with a DRM driver of their own but no GPU (the GPU of the chip, if any, has
+# another driver): AMD/Xilinx Zynq UltraScale+ (Kria), i.MX, Rockchip, Allwinner, Amlogic, TI,
+# STM32, MediaTek, Exynos, Arm Mali display processors and others
+_DISPLAY_ONLY_DRIVERS = {"zynqmp-display", "zynqmp_dpsub", "zynqmp-dpsub", "xlnx-drm", "xlnx_drm", "xlnx-mixer",
+                         "imx-drm", "imx-dcss", "imx-lcdif", "mxsfb", "rockchip-drm", "sun4i-drm", "meson-drm",
+                         "tidss", "omapdrm", "tilcdc", "stm", "mediatek-drm", "exynos-drm", "mali-dp", "komeda",
+                         "hdlcd", "rcar-du", "pl111", "fsl-dcu", "atmel-hlcdc", "ingenic-drm", "mcde",
+                         "logicvc-drm", "kirin", "zx", "arcpgu"}
 _VIRTUAL_GPU_NAMES = ("Microsoft Basic", "Remote Display", "Hyper-V", "VMware SVGA", "VirtualBox", "Parallels Display",
                       "Paravirtualized", "Red Hat QXL", "Citrix Indirect")
 
@@ -367,7 +375,7 @@ def _linux_devices(root: pathlib.Path = pathlib.Path("/")) -> list[dict[str, typ
             continue
         if vendor == "NVIDIA" and any(item["vendor"] == "NVIDIA" for item in devices):
             continue  # already listed by nvidia-smi
-        if driver in _VIRTUAL_GPU_DRIVERS:
+        if driver in _VIRTUAL_GPU_DRIVERS or driver in _DISPLAY_ONLY_DRIVERS:
             continue
         if vendor:
             memory = _read(device / "mem_info_vram_total")
