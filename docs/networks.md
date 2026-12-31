@@ -70,9 +70,22 @@ A small U-Net for slow CPUs (Raspberry Pi) and edge accelerators: per level two 
 ```python
 network = opennve.Network.build(
     "Small_UNet", parameters,
-    filters=16, depth=3, kernel_size=3, batch_norm=True, final_activation="sigmoid", max_filters=256,  # defaults
+    filters=16, depth=3, kernel_size=3, batch_norm=True, final_activation="sigmoid", max_filters=256,
+    stem_stride=1, stem_head="bilinear",  # defaults
 )
 ```
+
+`stem_stride=2` (or 4) makes the network work at half (a quarter) of the tile resolution: a strided convolution first, then the U-Net on the 40 × 40 image (the tile size must then be divisible by `stem_stride * 2 ** depth`). `stem_head` brings the output back to the tile size: `"bilinear"` (the output convolution on the small image, then bilinear upsampling; the fastest, the masks are a bit smoother) or `"refine"` (a transposed convolution back to 80 × 80, then the output convolution with `kernel_size` on it together with the input, so that the mask follows the events pixel by pixel).
+
+On a CPU, a small network costs mostly per pixel (memory traffic, one call per layer), not per multiply-add: int8 kernels on ARM and x86 work on channels in groups of 8 or 16, so 6 filters cost about as much as 8. Fewer pixels help more than fewer filters. int8, one thread, x86 (measure on the target computer):
+
+| Network | Multiply-adds | Time per tile |
+|---|---|---|
+| `Small_UNet` 8 filters | 57 M | 1.46 ms |
+| `Small_UNet` 6 filters | 32 M | 1.45 ms |
+| `Small_UNet` 8, `stem_stride=2`, `"refine"` | 17 M | 0.80 ms |
+| `Small_UNet` 8, `stem_stride=2`, `"bilinear"` | 15 M | 0.46 ms |
+| `Small_UNet` 16, `stem_stride=2`, `"bilinear"` | 60 M | 0.60 ms |
 
 How much less it computes depends on the network it replaces (multiply-adds per 80 × 80 tile):
 

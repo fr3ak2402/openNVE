@@ -84,6 +84,37 @@ def test_small_unet():
     assert 50e6 < small_work < 65e6 and unet_work > 20 * small_work  # 57 M and 1528 M
 
 
+def test_small_unet_stem_stride():
+    pytest.importorskip("tensorflow")
+    import opennve
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        network = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8, stem_stride=2)
+    assert network.model.output_shape == (None, 80, 80, 3)
+    assert network.model.get_layer("stem_conv").output.shape[1:3] == (40, 40)
+    assert network.model.predict(np.zeros((2, 80, 80, 2), np.float32), verbose=0).shape == (2, 80, 80, 3)
+    with contextlib.redirect_stdout(io.StringIO()):
+        refine = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8, stem_stride=2,
+                                       stem_head="refine", final_activation="softmax")
+    assert refine.model.output_shape == (None, 80, 80, 3)
+    assert np.allclose(refine.model.predict(np.zeros((1, 80, 80, 2), np.float32), verbose=0).sum(axis=-1), 1, atol=1e-4)
+    with pytest.raises(ValueError, match="stem_stride"):
+        opennve.Network.build("Small_UNet", {"number_of_classes": 3}, stem_stride=3)
+    with pytest.raises(ValueError, match="stem_head"):
+        opennve.Network.build("Small_UNet", {"number_of_classes": 3}, stem_stride=2, stem_head="nearest")
+    with pytest.raises(ValueError, match="divisible"):  # 80 / (4 * 8) is not whole
+        opennve.Network.build("Small_UNet", {"number_of_classes": 3}, stem_stride=4)
+    pytest.importorskip("ai_edge_litert")
+    from opennve.networks.small_unet import tflite_multiply_adds
+
+    path = __import__("pathlib").Path(__import__("tempfile").mkdtemp())
+    with contextlib.redirect_stdout(io.StringIO()):
+        full = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "f.tflite")
+        half = network.to_tflite(path / "h.tflite")
+    full_work, half_work = tflite_multiply_adds(full.read_bytes()), tflite_multiply_adds(half.read_bytes())
+    assert half_work * 3 < full_work  # about a quarter
+
+
 def test_train_from_labels_and_teacher(tmp_path):
     pytest.importorskip("tensorflow")
     pytest.importorskip("h5py")
