@@ -120,6 +120,28 @@ network = opennve.Network.build(
 
 Depthwise convolutions use a CPU less well per multiply-add than full ones, so the time falls less than the multiply-adds; measure on the target computer (int8 on ARM can behave differently). `blocks=1` (one separable convolution per level) makes it smaller still. Train it with `opennve train --network Small_MNet`.
 
+### `Small_HNet`
+
+A hybrid of `Small_UNet` and `Small_MNet`: full 3 × 3 convolutions at the first level (full tile resolution, where the mask has to follow single events; `top_blocks` per side), MobileNet-style separable convolutions in the deeper levels, which are cheap at low resolution and can therefore be wide and deep (context tells an insect from noise), bilinear upsampling with a 1 × 1 convolution, ReLU6. The tile size must be divisible by `2 ** depth` (80 × 80 with 4 levels: yes).
+
+```python
+network = opennve.Network.build(
+    "Small_HNet", parameters,
+    filters=16, deep_filters=32, depth=4, top_blocks=1, blocks=2, kernel_size=3, batch_norm=True,
+    final_activation="sigmoid", max_filters=256,  # defaults
+)
+```
+
+`filters`: channels of the first level; `deep_filters`: of the second, doubled per level (at most `max_filters`). int8, one thread, x86:
+
+| Network | Multiply-adds | Weights | Time per tile |
+|---|---|---|---|
+| `Small_UNet` 8 filters | 57 M | 122 000 | 1.42 ms |
+| `Small_MNet` 16 filters | 45 M | 72 000 | 1.69 ms |
+| `Small_HNet` defaults | 73 M | 268 000 | 1.33 ms |
+
+Train it with `opennve train --network Small_HNet`.
+
 ### Adding an architecture
 
 ```python

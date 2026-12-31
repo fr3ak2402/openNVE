@@ -166,6 +166,11 @@ def test_train_from_labels_and_teacher(tmp_path):
         tmp_path / "models" / "mnet", teacher=tmp_path / "models" / "teacher.keras", labels=[2], tiles=300,
         epochs=1, network="Small_MNet", options={"filters": 8, "depth": 2}, int8=True)
     assert mnet["network"] == "Small_MNet" and __import__("pathlib").Path(mnet["files"]["int8"]).exists()
+    hnet = opennve.train_network(
+        config, sorted((tmp_path / "data").glob("*.h5")), load_frame_config(tmp_path / "config" / "frames.json", "t16"),
+        tmp_path / "models" / "hnet", teacher=tmp_path / "models" / "teacher.keras", labels=[2], tiles=300,
+        epochs=1, network="Small_HNet", options={"filters": 8, "deep_filters": 8, "depth": 2}, int8=True)
+    assert hnet["network"] == "Small_HNet" and __import__("pathlib").Path(hnet["files"]["int8"]).exists()
     # command line: labels are needed without --target teacher
     assert main(["train", str(tmp_path / "config" / "agents.json"), "--frames", str(tmp_path / "config" / "frames.json"),
                  "--data", str(tmp_path / "data" / "r0.h5")]) == 2
@@ -195,3 +200,26 @@ def test_small_mnet():
         small = opennve.Network.build("Small_MNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "m.tflite")
         unet = opennve.Network.build("Small_UNet", {"number_of_classes": 3}, filters=8).to_tflite(path / "u.tflite")
     assert tflite_multiply_adds(small.read_bytes()) < tflite_multiply_adds(unet.read_bytes()) / 3
+
+
+def test_small_hnet():
+    pytest.importorskip("tensorflow")
+    import opennve
+
+    assert "Small_HNet" in opennve.list_networks()
+    with contextlib.redirect_stdout(io.StringIO()):
+        network = opennve.Network.build("Small_HNet", {"number_of_classes": 3})
+    model = network.model
+    assert model.output_shape == (None, 80, 80, 3)
+    assert model.predict(np.zeros((2, 80, 80, 2), np.float32), verbose=0).shape == (2, 80, 80, 3)
+    # full convolutions at full resolution, separable ones deeper, four levels
+    assert type(model.get_layer("enc0_conv1")).__name__ == "Conv2D" and model.get_layer("enc0_conv1").filters == 16
+    assert type(model.get_layer("enc1_1_dw")).__name__ == "DepthwiseConv2D"
+    assert model.get_layer("bottleneck_1_pw").output.shape[1:] == (5, 5, 256)
+    assert "Conv2DTranspose" not in {type(layer).__name__ for layer in model.layers}
+    with pytest.raises(ValueError, match="divisible"):
+        opennve.Network.build("Small_HNet", {"number_of_classes": 3}, depth=5)
+    with pytest.raises(ValueError, match="unknown Small_HNet option"):
+        opennve.Network.build("Small_HNet", {"number_of_classes": 3}, upsample="transpose")
+    with pytest.raises(ValueError, match="top_blocks"):
+        opennve.Network.build("Small_HNet", {"number_of_classes": 3}, top_blocks=0)

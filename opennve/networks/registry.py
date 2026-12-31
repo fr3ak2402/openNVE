@@ -70,6 +70,7 @@ _LAZY_BUILDERS: dict[str, tuple[str, str]] = {
     "UNet": ("opennve.networks.unet", "build_unet"),
     "Small_UNet": ("opennve.networks.small_unet", "build_small_unet"),
     "Small_MNet": ("opennve.networks.small_mnet", "build_small_mnet"),
+    "Small_HNet": ("opennve.networks.small_hnet", "build_small_hnet"),
 }
 _CUSTOM_OBJECTS: dict[str, typing.Any] = {}
 _LAZY_CUSTOM_OBJECTS = ("opennve.networks.unet",)

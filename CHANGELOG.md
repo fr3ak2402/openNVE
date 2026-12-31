@@ -34,6 +34,9 @@ steps, the tile threshold analysis.
   separable convolutions (ReLU6, bilinear upsampling by default); with 12 filters 27 M multiply-adds
   per 80 × 80 tile, about twice the filters of a Small_UNet for the same computation
   (`opennve train --network Small_MNet`).
+- New architecture **`Small_HNet`**: full convolutions at full resolution as in the Small_UNet,
+  separable convolutions in the deeper levels as in the Small_MNet (16 / 32 filters, 4 levels by
+  default); about as fast as a Small_UNet with 8 filters on a CPU (`opennve train --network Small_HNet`).
 - `Small_UNet` options `stem_stride` (2 or 4: a strided convolution first, the U-Net on the smaller
   image) and `stem_head` (`"bilinear"` upsampling of the output, or `"refine"`: a transposed
   convolution and the output convolution together with the input). Small networks on a CPU cost

@@ -958,7 +958,7 @@ def main(argv=None) -> int:
     command.add_argument("--labels", help="labels of the objects in the recordings, comma separated, for instance 1")
     command.add_argument("--target-class", type=int,
                          help="class of the network for the labeled objects (default: the agent's first target class)")
-    command.add_argument("--network", default="Small_UNet", help="architecture (default Small_UNet; Small_MNet: MobileNet-style separable convolutions; also UNet "
+    command.add_argument("--network", default="Small_UNet", help="architecture (default Small_UNet; Small_MNet: MobileNet-style separable convolutions; Small_HNet: full convolutions at full resolution, separable ones deeper; also UNet "
                               "or one registered with opennve.register_network)")
     command.add_argument("--set", action="append", metavar="KEY=VALUE",
                          help="network option, for instance --set filters=16 --set depth=3 --set kernel_size=3")
