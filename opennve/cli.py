@@ -459,6 +459,24 @@ def _rain(args) -> int:
                     "summary": {name: summarize(values) for name, values in rows.items()}}
     if rows.get("rain") and rows.get("dry"):
         result["suggested"] = suggest_thresholds(rows["rain"], rows["dry"])
+    if args.model:
+        from .events.rain_model import RainModel, collect_periods, evaluate_rain_model
+
+        try:
+            model = RainModel.load(args.model)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        checked = []
+        for name, whole in (("recordings", None), ("rain", True), ("dry", False)):
+            if groups[name]:
+                try:
+                    checked += collect_periods(groups[name], period_ms=model.period_ms, step_ms=model.period_ms,
+                                               config=config, whole=whole, max_periods=args.max_blocks)
+                except ValueError:
+                    pass  # recordings without sections or labels: no targets, no scores
+        if checked:
+            result["model"] = {"path": args.model, **evaluate_rain_model(model, checked, config)}
     if args.csv:
         import csv
 
@@ -493,6 +511,60 @@ def _rain(args) -> int:
                   f"dry below {values['dry_below'] * 100:5.1f} %{mark}")
             step[f"min_{feature}"] = round(values["threshold"], 3) if values["separates"] else None
         print("\nstep: " + json.dumps({"type": "rain", **step}))
+    if "model" in result:
+        print(f"\nrain model {args.model} against the thresholds (periods of the model):")
+        print(f"  {'':<22}{'precision':>10}{'recall':>9}{'F1':>8}{'accuracy':>10}")
+        for key, title in (("model", "rain model"), ("thresholds", "thresholds (no model)")):
+            values = result["model"][key]
+            print(f"  {title:<22}{values['precision'] * 100:>9.1f}%{values['recall'] * 100:>8.1f}%"
+                  f"{values['f1'] * 100:>7.1f}%{values['accuracy'] * 100:>9.1f}%")
+        if result["model"].get("model_by_intensity"):
+            print(f"  {'mm/h':>8}{'periods':>9}{'model':>9}")
+            for entry in result["model"]["model_by_intensity"]:
+                print(f"  {entry['rain_mm_h']:>8g}{entry['periods']:>9}{entry['judged_rainy'] * 100:>8.1f}%")
+    return 0
+
+
+def _expand_paths(patterns) -> list[str]:
+    import glob
+
+    paths = []
+    for pattern in patterns or []:
+        matches = sorted(glob.glob(pattern, recursive=True))
+        paths.extend(matches or [pattern])
+    return paths
+
+
+def _rain_train(args) -> int:
+    from .events.rain_model import rain_report, train_rain_model
+
+    groups = {name: _expand_paths(getattr(args, name)) for name in ("recordings", "rain", "dry", "validation")}
+    missing = [path for paths in groups.values() for path in paths if not os.path.exists(path)]
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not (groups["recordings"] or groups["rain"] or groups["dry"]):
+        print("opennve rain-train needs labeled recordings (or --rain and --dry)", file=sys.stderr)
+        return 2
+    say = None if args.json else (lambda message: print(message, flush=True))
+    try:
+        model, report = train_rain_model(
+            groups["recordings"], validation=groups["validation"] or None, rain=groups["rain"], dry=groups["dry"],
+            period_ms=args.period_ms, step_ms=args.step_ms, rain_labels=args.labels, min_share=args.min_share,
+            min_mm_h=args.min_mm_h, hidden=args.hidden, epochs=args.epochs, seed=args.seed,
+            max_periods=args.max_periods, say=say)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    saved = model.save(args.output)
+    report["model"] = str(saved)
+    if args.json:
+        print(json.dumps(report, indent=4))
+        return 0
+    print()
+    print(rain_report(report))
+    print(f"\n  model  {saved}")
+    print('  step   {"type": "rain", "model": "<path of the model, relative to the workflows file>"}')
     return 0
 
 
@@ -1096,8 +1168,43 @@ def main(argv=None) -> int:
     command.add_argument("--cell", type=int, default=16, help="cell size in pixels for the coverage (default 16)")
     command.add_argument("--slice-ms", type=float, default=10.0, help="time slices (default 10)")
     command.add_argument("--csv", help="write the features of every block to this CSV file")
+    command.add_argument("--model", help="a trained rain model (.json from opennve rain-train): judge the blocks "
+                                         "with it instead of the thresholds, and with --rain / --dry or recordings "
+                                         "with sections or labels: precision and recall")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_rain)
+
+    command = commands.add_parser(
+        "rain-train", help="train a rain model (small neural network) for the workflow step rain from labeled recordings",
+        description="Learns from recordings which periods of events are rainy: the features of the step rain go "
+                    "through a small neural network (numpy, no TensorFlow). Rain per period from a table of sections "
+                    "in the recording (dataset abschnitte / sections with the rain in mm/h), else from event labels "
+                    "(--labels, --min-share), else from whole recordings (--rain / --dry).",
+        epilog="example: opennve rain-train data/rain1.h5 --validation data/rain2.h5 --output models/rain.json\n"
+               'then in the workflow: {"type": "rain", "model": "../models/rain.json"}',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    command.add_argument("recordings", nargs="*", help="labeled recordings (.h5 / .hdf5 / .raw, globs allowed)")
+    command.add_argument("--rain", nargs="+", help="recordings that are rainy throughout")
+    command.add_argument("--dry", nargs="+", help="recordings without rain")
+    command.add_argument("--validation", nargs="+", help="recordings to check the model on (not used in training; "
+                                                         "default: the last 20 %% of each training recording)")
+    command.add_argument("--period-ms", type=float, default=1000.0, help="length of a period (default 1000)")
+    command.add_argument("--step-ms", type=float, default=250.0,
+                         help="a new period every ... ms (overlapping, more training data; default 250)")
+    command.add_argument("--labels", type=int, nargs="+", default=[1], help="event labels of rain (default 1)")
+    command.add_argument("--min-share", type=float, default=0.05,
+                         help="with event labels: a period is rainy if at least this share of its events has a "
+                              "rain label (default 0.05)")
+    command.add_argument("--min-mm-h", type=float, default=0.01,
+                         help="with sections: a period is rainy from this rain in mm/h (default 0.01)")
+    command.add_argument("--hidden", type=int, default=16, help="hidden units of the network (default 16)")
+    command.add_argument("--epochs", type=int, default=300, help="training epochs (default 300)")
+    command.add_argument("--max-periods", type=int, help="at most this many periods per recording")
+    command.add_argument("--seed", type=int, default=0)
+    command.add_argument("--output", default="models/rain.json", help="model file (default models/rain.json)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_rain_train)
 
     command = commands.add_parser(
         "transfer", help="copy trained weights into another network of the same layers and check them",

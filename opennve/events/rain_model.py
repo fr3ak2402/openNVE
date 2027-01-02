@@ -1,0 +1,351 @@
+"""Rain detection with a trained model: which periods of events are rainy.
+
+The rule-based detection (opennve.events.rain) judges a period by thresholds on its features,
+which have to be set by hand and depend on the sensor, the lens and the scene. A rain model
+learns that decision from labeled recordings instead: the same features of a period (event rate,
+coverage, alignment, angle, streaks, similarity, motion, verticality, fall) go through a small
+neural network (an MLP with one hidden layer, in numpy: no TensorFlow to train or to run, fast
+enough for the live view and a Raspberry Pi), which gives the probability of rain.
+
+What is rain in the training data, per period (period_ms, default 1000):
+
+- recordings with a table of sections (dataset "abschnitte" or "sections": t_start_us /
+  start_us, t_ende_us / end_us, regen_mm_h / rain_mm_h): a period inside a section with at least
+  min_mm_h of rain is rainy, one inside a dry section is dry; periods across two sections are left
+  out (they are neither);
+- otherwise recordings with event labels: a period is rainy if at least min_share of its events
+  have a rain label (rain_labels, default 1);
+- recordings given as rain=[...] or dry=[...] are rainy or dry as a whole (whatever their table
+  or labels say).
+
+The periods overlap (a new one every step_ms, default 250) for more training data. Validation:
+on other recordings (validation) or on the last 20 % of each training recording (whole sections
+of time, so that overlapping periods are not on both sides).
+
+    model, report = train_rain_model(["rain1.h5"], validation=["rain2.h5"])
+    model.save("models/rain.json")
+    # in a workflow: {"type": "rain", "model": "../models/rain.json"}
+
+Python: train_rain_model(...), RainModel.load(path).probability(features), evaluate_rain_model(...).
+"""
+
+from __future__ import annotations
+
+import collections
+import dataclasses
+import datetime
+import json
+import os
+import pathlib
+import typing
+
+import numpy as np
+
+from .rain import RainConfig, is_rainy, rain_features
+
+FORMAT = 1
+KIND = "opennve rain model"
+# the features of a period as the model sees them (rate and streaks logarithmic, the angle as |angle|)
+MODEL_FEATURES = ("log_rate", "coverage", "alignment", "abs_angle", "log_streaks", "similarity", "motion",
+                  "verticality", "fall")
+SECTION_FIELDS = {"start": ("t_start_us", "start_us", "start"), "end": ("t_ende_us", "end_us", "end"),
+                  "rain": ("regen_mm_h", "rain_mm_h", "rain")}
+
+Say = typing.Callable[[str], None]
+
+
+def feature_vector(features: dict) -> np.ndarray:
+    """The model's inputs from the features of rain_features."""
+    get = lambda name: float(features.get(name, 0.0) or 0.0)  # noqa: E731
+    return np.array([np.log1p(max(get("rate"), 0.0)), get("coverage"), get("alignment"), abs(get("angle")) / 90.0,
+                     np.log1p(max(get("streaks"), 0.0)), get("similarity"), get("motion"), get("verticality"),
+                     get("fall")], np.float32)
+
+
+@dataclasses.dataclass
+class RainModel:
+    """Features -> MLP (one hidden layer, tanh) -> probability of rain; rainy from threshold."""
+
+    mean: np.ndarray
+    scale: np.ndarray
+    w1: np.ndarray
+    b1: np.ndarray
+    w2: np.ndarray
+    b2: float
+    threshold: float = 0.5
+    period_ms: float = 1000.0
+    info: dict = dataclasses.field(default_factory=dict)
+
+    def probabilities(self, vectors: np.ndarray) -> np.ndarray:
+        hidden = np.tanh(((np.asarray(vectors, np.float32) - self.mean) / self.scale) @ self.w1 + self.b1)
+        logits = hidden @ self.w2 + self.b2
+        return 1.0 / (1.0 + np.exp(-np.clip(logits, -30, 30)))
+
+    def probability(self, features: dict) -> float:
+        """Probability of rain for the features of one period."""
+        return float(self.probabilities(feature_vector(features)[None])[0])
+
+    def rainy(self, features: dict, threshold: typing.Optional[float] = None) -> bool:
+        return self.probability(features) >= (self.threshold if threshold is None else threshold)
+
+    def to_dict(self) -> dict:
+        return {"format": FORMAT, "kind": KIND, "features": list(MODEL_FEATURES), "threshold": float(self.threshold),
+                "period_ms": float(self.period_ms), "mean": self.mean.tolist(), "scale": self.scale.tolist(),
+                "w1": self.w1.tolist(), "b1": self.b1.tolist(), "w2": self.w2.tolist(), "b2": float(self.b2),
+                "info": self.info}
+
+    def save(self, path) -> pathlib.Path:
+        path = pathlib.Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.to_dict(), indent=1) + "\n")
+        return path
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "RainModel":
+        if data.get("kind") != KIND or data.get("format") != FORMAT:
+            raise ValueError("not an openNVE rain model (format 1)")
+        if list(data.get("features", [])) != list(MODEL_FEATURES):
+            raise ValueError("the rain model was trained with other features; train it again")
+        array = lambda key: np.asarray(data[key], dtype=np.float32)  # noqa: E731
+        return cls(mean=array("mean"), scale=array("scale"), w1=array("w1"), b1=array("b1"), w2=array("w2"),
+                   b2=float(data["b2"]), threshold=float(data["threshold"]),
+                   period_ms=float(data.get("period_ms", 1000.0)), info=dict(data.get("info") or {}))
+
+    @classmethod
+    def load(cls, path) -> "RainModel":
+        try:
+            return cls.from_dict(json.loads(pathlib.Path(path).read_text()))
+        except (OSError, ValueError, KeyError) as error:
+            raise ValueError(f"rain model {path}: {error}") from error
+
+
+# ------------------------------------------------------------------ training data
+
+
+def read_sections(path) -> typing.Optional[np.ndarray]:
+    """The table of sections of an HDF5 recording as an array (start_us, end_us, rain_mm_h), or
+    None if it has none."""
+    if pathlib.Path(path).suffix.lower() not in (".h5", ".hdf5"):
+        return None
+    import h5py
+
+    with h5py.File(path, "r") as file:
+        for name in ("abschnitte", "sections"):
+            if name in file and isinstance(file[name], h5py.Dataset) and file[name].dtype.names:
+                data = file[name][()]
+                columns = {}
+                for key, names in SECTION_FIELDS.items():
+                    found = [field for field in names if field in data.dtype.names]
+                    if not found:
+                        raise ValueError(f"{path}: the table {name} has no column {' / '.join(names)}")
+                    columns[key] = data[found[0]].astype(np.float64)
+                return np.stack([columns["start"], columns["end"], columns["rain"]], axis=1)
+    return None
+
+
+def _period_target(start: int, end: int, events, sections, rain_labels, min_share: float,
+                   min_mm_h: float, whole: typing.Optional[bool]):
+    """True (rain), False (dry) or None (left out) for one period."""
+    if whole is not None:  # --rain / --dry: the whole recording, whatever its table or labels say
+        return whole
+    if sections is not None:
+        inside = np.flatnonzero((sections[:, 0] <= start) & (sections[:, 1] >= end))
+        if not len(inside):
+            return None  # across a border between two sections, or outside the table
+        return bool(sections[inside[0], 2] >= min_mm_h)
+    if events.dtype.names is None or "l" not in events.dtype.names:
+        raise ValueError("no rain targets: the recording has no table of sections and no event labels "
+                         "(give recordings with rain and without rain instead)")
+    if not len(events):
+        return False
+    return bool(np.mean(np.isin(events["l"], rain_labels)) >= min_share)
+
+
+def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: float = 250.0,
+                    config: typing.Optional[RainConfig] = None, rain_labels: typing.Sequence[int] = (1,),
+                    min_share: float = 0.05, min_mm_h: float = 0.01, whole: typing.Optional[bool] = None,
+                    max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None) -> list[dict]:
+    """The features and targets of overlapping periods of the recordings: [{file, start_s, end_s,
+    features, target (True / False), rain_mm_h (with sections)}]. Periods without a target are left out."""
+    from ..recordings import open_recording
+    from .window import EventWindow
+
+    if step_ms <= 0 or period_ms <= 0 or period_ms % step_ms > 1e-6:
+        raise ValueError("period_ms must be a multiple of step_ms (both > 0)")
+    config = config or RainConfig()
+    parts_per_period = int(round(period_ms / step_ms))
+    rows: list[dict] = []
+    for path in paths:
+        name = os.path.basename(os.fspath(path))
+        sections = read_sections(path)
+        if say:
+            say(f"reading {name}" + (f" ({len(sections)} sections)" if sections is not None else ""))
+        recent: collections.deque = collections.deque(maxlen=parts_per_period)
+        count = 0
+        with open_recording(path, window={"duration_ms": step_ms}) as recording:
+            for window in recording.windows():
+                recent.append(window)
+                if len(recent) < parts_per_period:
+                    continue
+                first, last = recent[0], recent[-1]
+                events = np.concatenate([part.polarity_events for part in recent])
+                target = _period_target(first.start_t, last.end_t, events, sections, rain_labels, min_share,
+                                        min_mm_h, whole)
+                if target is None:
+                    continue
+                period = EventWindow(first.camera, first.start_t, last.end_t, first.width, first.height, events)
+                row = {"file": name, "start_s": first.start_t / 1e6, "end_s": last.end_t / 1e6,
+                       "features": rain_features(period, config), "target": target}
+                if sections is not None and whole is None:
+                    inside = np.flatnonzero((sections[:, 0] <= first.start_t) & (sections[:, 1] >= last.end_t))
+                    row["rain_mm_h"] = float(sections[inside[0], 2])
+                rows.append(row)
+                count += 1
+                if say and count % 200 == 0:
+                    say(f"  {name}: {count} periods, {last.end_t / 1e6:.0f} s")
+                if max_periods is not None and count >= max_periods:
+                    break
+    return rows
+
+
+# ------------------------------------------------------------------ training and evaluation
+
+
+def _scores(probabilities: np.ndarray, targets: np.ndarray, threshold: float) -> dict:
+    predicted = probabilities >= threshold
+    return _counts(predicted, targets)
+
+
+def _counts(predicted: np.ndarray, targets: np.ndarray) -> dict:
+    predicted, targets = np.asarray(predicted, bool), np.asarray(targets, bool)
+    tp = int(np.sum(predicted & targets))
+    fp = int(np.sum(predicted & ~targets))
+    fn = int(np.sum(~predicted & targets))
+    tn = int(np.sum(~predicted & ~targets))
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    accuracy = (tp + tn) / len(targets) if len(targets) else 0.0
+    return {"periods": int(len(targets)), "rainy": int(targets.sum()), "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "precision": precision, "recall": recall, "f1": f1, "accuracy": accuracy}
+
+
+def _by_intensity(rows: typing.Sequence[dict], predicted: np.ndarray) -> list[dict]:
+    """Share of the periods judged rainy, per rain intensity of the sections (mm/h)."""
+    groups: dict = collections.defaultdict(list)
+    for row, value in zip(rows, predicted):
+        if "rain_mm_h" in row:
+            groups[round(row["rain_mm_h"], 3)].append(bool(value))
+    return [{"rain_mm_h": key, "periods": len(values), "judged_rainy": float(np.mean(values))}
+            for key, values in sorted(groups.items())]
+
+
+def evaluate_rain_model(model: typing.Optional[RainModel], rows: typing.Sequence[dict],
+                        config: typing.Optional[RainConfig] = None) -> dict:
+    """Precision, recall, F1 and accuracy per period of the model (and of the thresholds of config,
+    the rule-based detection, for comparison), and per rain intensity."""
+    config = config or RainConfig()
+    targets = np.array([row["target"] for row in rows], bool)
+    result: dict = {}
+    if model is not None:
+        probabilities = model.probabilities(np.stack([feature_vector(row["features"]) for row in rows])) if rows \
+            else np.zeros(0)
+        predicted = probabilities >= model.threshold
+        result["model"] = _counts(predicted, targets)
+        result["model_by_intensity"] = _by_intensity(rows, predicted)
+    rules = np.array([is_rainy(row["features"], config) for row in rows], bool)
+    result["thresholds"] = _counts(rules, targets)
+    result["thresholds_by_intensity"] = _by_intensity(rows, rules)
+    return result
+
+
+def _split(rows: list[dict], share: float = 0.2) -> tuple[list[dict], list[dict]]:
+    """Training and validation periods: the last share of the time of every recording (periods
+    that reach into it go to validation, so that overlapping periods are not on both sides)."""
+    train, validation = [], []
+    by_file: dict = collections.defaultdict(list)
+    for row in rows:
+        by_file[row["file"]].append(row)
+    for file_rows in by_file.values():
+        start = min(row["start_s"] for row in file_rows)
+        end = max(row["end_s"] for row in file_rows)
+        border = end - share * (end - start)
+        for row in file_rows:
+            (validation if row["end_s"] > border else train).append(row)
+    return train, validation
+
+
+def train_rain_model(recordings: typing.Sequence = (), validation: typing.Optional[typing.Sequence] = None,
+                     rain: typing.Sequence = (), dry: typing.Sequence = (), period_ms: float = 1000.0,
+                     step_ms: float = 250.0, config: typing.Optional[RainConfig] = None,
+                     rain_labels: typing.Sequence[int] = (1,), min_share: float = 0.05, min_mm_h: float = 0.01,
+                     hidden: int = 16, epochs: int = 300, seed: int = 0, max_periods: typing.Optional[int] = None,
+                     say: typing.Optional[Say] = None) -> tuple[RainModel, dict]:
+    """Trains a rain model; returns it and the report (periods, validation of the model and of the
+    rule-based thresholds, per rain intensity)."""
+    from ..workflows.tile_filter import fit_mlp
+
+    config = config or RainConfig()
+    options = dict(period_ms=period_ms, step_ms=step_ms, config=config, rain_labels=list(rain_labels),
+                   min_share=min_share, min_mm_h=min_mm_h, max_periods=max_periods, say=say)
+    rows = collect_periods(list(recordings), **options)
+    rows += collect_periods(list(rain), whole=True, **options)
+    rows += collect_periods(list(dry), whole=False, **options)
+    if validation:
+        train_rows, validation_rows = rows, collect_periods(list(validation), **options)
+    else:
+        train_rows, validation_rows = _split(rows)
+    targets = np.array([row["target"] for row in train_rows], bool)
+    if not len(train_rows) or targets.all() or not targets.any():
+        raise ValueError(f"the training needs rainy and dry periods ({int(targets.sum())} rainy, "
+                         f"{int((~targets).sum())} dry of {len(train_rows)})")
+    if say:
+        say(f"training on {len(train_rows)} periods ({int(targets.sum())} rainy), "
+            f"checking on {len(validation_rows)}")
+    vectors = np.stack([feature_vector(row["features"]) for row in train_rows])
+    mlp = fit_mlp(vectors, targets, hidden=hidden, epochs=epochs, seed=seed, batch_size=256, learning_rate=0.01)
+    model = RainModel(mean=mlp.mean, scale=mlp.scale, w1=mlp.w1, b1=mlp.b1, w2=mlp.w2, b2=mlp.b2, threshold=0.5,
+                      period_ms=period_ms)
+    report = {
+        "trained": datetime.datetime.now().isoformat(timespec="seconds"),
+        "period_ms": period_ms, "step_ms": step_ms, "hidden": hidden, "epochs": epochs,
+        "recordings": [os.fspath(path) for path in (*recordings, *rain, *dry)],
+        "validation_recordings": [os.fspath(path) for path in (validation or [])],
+        "train": {"periods": len(train_rows), "rainy": int(targets.sum())},
+        "train_scores": evaluate_rain_model(model, train_rows, config)["model"],
+        "validation": evaluate_rain_model(model, validation_rows, config) if validation_rows else None,
+    }
+    model.info = {key: report[key] for key in ("trained", "period_ms", "step_ms", "recordings", "train")}
+    if report["validation"]:
+        model.info["validation"] = report["validation"]["model"]
+    return model, report
+
+
+def rain_report(report: dict) -> str:
+    """The report of train_rain_model as text."""
+    lines = [f"openNVE rain model, {report['trained']}: periods of {report['period_ms']:g} ms, "
+             f"a new one every {report['step_ms']:g} ms, MLP with {report['hidden']} hidden units",
+             f"  trained on  {report['train']['periods']} periods ({report['train']['rainy']} rainy)"]
+    validation = report.get("validation")
+    where = "other recordings" if report.get("validation_recordings") else "the last 20 % of each recording"
+    if not validation:
+        lines.append("  no periods to check the model on")
+        return "\n".join(lines)
+    lines.append(f"  checked on  {validation['model']['periods']} periods ({validation['model']['rainy']} rainy) "
+                 f"of {where}")
+    lines.append("")
+    lines.append(f"  {'':<22}{'precision':>10}{'recall':>9}{'F1':>8}{'accuracy':>10}")
+    for key, title in (("model", "rain model"), ("thresholds", "thresholds (no model)")):
+        values = validation[key]
+        lines.append(f"  {title:<22}{values['precision'] * 100:>9.1f}%{values['recall'] * 100:>8.1f}%"
+                     f"{values['f1'] * 100:>7.1f}%{values['accuracy'] * 100:>9.1f}%")
+    if validation.get("model_by_intensity"):
+        lines.append("")
+        lines.append("  judged rainy per rain intensity (dry sections: 0 mm/h, should be 0 %):")
+        rules = {entry["rain_mm_h"]: entry for entry in validation["thresholds_by_intensity"]}
+        lines.append(f"  {'mm/h':>8}{'periods':>9}{'model':>9}{'thresholds':>12}")
+        for entry in validation["model_by_intensity"]:
+            rule = rules.get(entry["rain_mm_h"], {"judged_rainy": 0.0})
+            lines.append(f"  {entry['rain_mm_h']:>8g}{entry['periods']:>9}{entry['judged_rainy'] * 100:>8.1f}%"
+                         f"{rule['judged_rainy'] * 100:>11.1f}%")
+    return "\n".join(lines)

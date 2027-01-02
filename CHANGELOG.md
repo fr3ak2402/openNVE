@@ -34,6 +34,13 @@ steps, the tile threshold analysis.
   separable convolutions (ReLU6, bilinear upsampling by default); with 12 filters 27 M multiply-adds
   per 80 × 80 tile, about twice the filters of a Small_UNet for the same computation
   (`opennve train --network Small_MNet`).
+- **Rain detection with a trained model:** `opennve rain-train` trains a small neural network
+  (numpy) on the features of the step `rain` from recordings with a table of rain sections
+  (`abschnitte` / `sections`), rain labels per event, or recordings with and without rain; report
+  with precision, recall and the share found per rain intensity, against the thresholds. The step
+  `rain` takes it with `"model"` (and `model_threshold`), and `"drop": false` marks rainy blocks
+  instead of dropping them. `opennve rain --model` checks a model on recordings.
+  `opennve.train_rain_model()`, `RainModel`.
 - New architecture **`Small_HNet`**: full convolutions at full resolution as in the Small_UNet,
   separable convolutions in the deeper levels as in the Small_MNet (16 / 32 filters, 4 levels by
   default); about as fast as a Small_UNet with 8 filters on a CPU (`opennve train --network Small_HNet`).

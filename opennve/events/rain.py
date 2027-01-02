@@ -285,11 +285,15 @@ def is_rainy(features: dict[str, float], config: RainConfig) -> bool:
 
 
 class RainDetector:
-    """Rain state with hysteresis, per key (for instance per camera, or one key for all)."""
+    """Rain state with hysteresis, per key (for instance per camera, or one key for all). judge:
+    features -> rainy (default: the thresholds of config; a trained rain model:
+    RainModel.rainy, see opennve.events.rain_model)."""
 
-    def __init__(self, config: typing.Optional[RainConfig] = None):
+    def __init__(self, config: typing.Optional[RainConfig] = None,
+                 judge: typing.Optional[typing.Callable[[dict], bool]] = None):
         self.config = config or RainConfig()
         self.config.validate()
+        self.judge = judge or (lambda features: is_rainy(features, self.config))
         self._state: dict[str, list] = {}  # key -> [raining, rainy in a row, dry in a row]
 
     def raining(self, key: str = "") -> bool:
@@ -298,7 +302,7 @@ class RainDetector:
     def update(self, key: str, features: dict[str, float]) -> bool:
         """Adds a window; returns whether it rains now."""
         state = self._state.setdefault(key, [False, 0, 0])
-        if is_rainy(features, self.config):
+        if self.judge(features):
             state[1] += 1
             state[2] = 0
             if state[1] >= self.config.on_windows:
@@ -316,13 +320,14 @@ class RainMonitor:
     raining(camera). Windows are collected per camera into periods of config.period_ms (a window
     of at least that length is a period of its own) and every full period is judged with
     rain_features and the hysteresis of RainDetector. scope: "all" (one state for all cameras) or
-    "camera"."""
+    "camera". judge: see RainDetector (a trained rain model instead of the thresholds)."""
 
-    def __init__(self, config: typing.Optional[RainConfig] = None, scope: str = "all"):
+    def __init__(self, config: typing.Optional[RainConfig] = None, scope: str = "all",
+                 judge: typing.Optional[typing.Callable[[dict], bool]] = None):
         if scope not in ("all", "camera"):
             raise ValueError("rain: scope must be all or camera")
         self.config = config or RainConfig()
-        self.detector = RainDetector(self.config)
+        self.detector = RainDetector(self.config, judge)
         self.scope = scope
         self._open: dict[str, list] = {}  # camera -> [start_t, width, height, [events, ...]]
         self.features: dict[str, dict] = {}  # last judged period per camera

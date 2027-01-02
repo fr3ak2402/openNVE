@@ -294,6 +294,48 @@ opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000
 opennve rain data/2026-12-05.h5 --min-motion 0.5 --csv rain.csv
 ```
 
+`--model models/rain.json` judges the periods with a trained rain model (see `opennve rain-train`)
+and, on recordings with a table of sections or event labels (or `--rain` / `--dry`), compares it
+with the thresholds: precision, recall, F1, accuracy and the share judged rainy per rain intensity.
+
+## `opennve rain-train [<recording> ...] [--validation ...] [--output models/rain.json]`
+
+Trains a **rain model** for the workflow step [rain](workflows.md#processing): instead of
+thresholds set by hand, a small neural network (numpy, no TensorFlow, a few microseconds per
+period) learns from labeled recordings which periods are rainy, from the same features the step
+measures. What is rain in the training data, per period (`--period-ms`, default 1000):
+
+- recordings with a **table of sections** (HDF5 dataset `abschnitte` or `sections` with
+  `t_start_us` / `start_us`, `t_ende_us` / `end_us`, `regen_mm_h` / `rain_mm_h`): a period inside
+  a section with at least `--min-mm-h` of rain (default 0.01) is rainy, inside a dry section dry,
+  across two sections it is left out;
+- otherwise **event labels**: rainy if at least `--min-share` (0.05) of its events have a rain
+  label (`--labels`, default 1);
+- `--rain` / `--dry`: recordings that are rainy or dry throughout.
+
+A new period starts every `--step-ms` (250: overlapping, four times the training data). The model
+is checked on `--validation` recordings (not used in training) or on the last 20 % of each
+training recording, against the thresholds of the step without a model, and per rain intensity
+(which light rain it still finds, and that dry sections stay at 0 %).
+
+```sh
+opennve rain-train data/rain_part1.h5 --validation data/rain_part2.h5 --output models/rain.json
+```
+
+```
+openNVE rain model: periods of 1000 ms, a new one every 250 ms, MLP with 16 hidden units
+                         precision   recall      F1  accuracy
+  rain model                100.0%   100.0%  100.0%    100.0%
+  thresholds (no model)     100.0%    73.3%   84.6%     88.6%
+  judged rainy per rain intensity (dry sections: 0 mm/h, should be 0 %):
+      mm/h  periods    model  thresholds
+         0       20     0.0%        0.0%
+         1        5   100.0%       20.0%
+```
+
+(simulated rain of the tests). Then in the workflow: `{"type": "rain", "model": "../models/rain.json"}`.
+`opennve.train_rain_model()` returns the model and the report.
+
 ## `opennve network <model>`
 
 Shows the layers of a model (`.keras`, `.h5`, `.tflite`, SavedModel) or weight file (`.weights.h5`),

@@ -139,6 +139,8 @@ from .networks import (
 from .monitor import UsageMonitor, usage_text
 # evaluation
 from .evaluation import EvaluationReport, evaluate_events, read_predictions
+# rain detection with a trained model
+from .events.rain_model import RainModel, evaluate_rain_model, rain_report, train_rain_model
 # workflows
 from .workflows import (
     Step,
@@ -263,6 +265,10 @@ __all__ = [
     "tile_thresholds_report",
     "TileFilter",
     "train_tile_filter",
+    "RainModel",
+    "train_rain_model",
+    "evaluate_rain_model",
+    "rain_report",
     "tile_filter_report",
     "evaluate_events",
     "UsageMonitor",
