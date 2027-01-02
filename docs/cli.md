@@ -294,6 +294,74 @@ opennve rain --rain "data/rain/*.h5" --dry "data/dry/*.h5" --block-ms 1000
 opennve rain data/2026-12-05.h5 --min-motion 0.5 --csv rain.csv
 ```
 
+`--model models/rain.json` judges the periods with a trained rain model (see `opennve rain-train`)
+and, on recordings with a table of sections or event labels (or `--rain` / `--dry`), compares it
+with the thresholds: precision, recall, F1, accuracy and the share judged rainy per rain intensity.
+
+## `opennve rain-train [<recording> ...] [--validation ...] [--output models/rain.json]`
+
+Trains a **rain model** for the workflow step [rain](workflows.md#processing): instead of
+thresholds set by hand, a small neural network (numpy, no TensorFlow, a few microseconds per
+period) learns from labeled recordings which periods are rainy, from the same features the step
+measures. What is rain in the training data, per period (`--period-ms`, default 1000):
+
+- recordings with a **table of sections** (HDF5 dataset `abschnitte` or `sections` with
+  `t_start_us` / `start_us`, `t_ende_us` / `end_us`, `regen_mm_h` / `rain_mm_h`): a period inside
+  a section with at least `--min-mm-h` of rain (default 0.01) is rainy, inside a dry section dry,
+  across two sections it is left out;
+- otherwise **event labels**: rainy if at least `--min-share` (0.05) of its events have a rain
+  label (`--labels`, default 1);
+- `--rain` / `--dry`: recordings that are rainy or dry throughout.
+
+A new period starts every `--step-ms` (250: overlapping, four times the training data).
+`--max-periods` takes at most that many per recording, the first ones; with `--spread` evenly
+spread over each whole recording instead (HDF5 jumps to them), for instance a few hundred seconds
+from an hour of recordings without rain as `--dry`. The model
+is checked on `--validation` recordings (not used in training) or on the last 20 % of each
+training recording, against the thresholds of the step without a model, and per rain intensity
+(which light rain it still finds, and that dry sections stay at 0 %).
+
+```sh
+opennve rain-train data/rain_part1.h5 --validation data/rain_part2.h5 --output models/rain.json
+```
+
+```
+openNVE rain model: periods of 1000 ms, a new one every 250 ms, MLP with 16 hidden units
+                         precision   recall      F1  accuracy
+  rain model                100.0%   100.0%  100.0%    100.0%
+  thresholds (no model)     100.0%    73.3%   84.6%     88.6%
+  judged rainy per rain intensity (dry sections: 0 mm/h, should be 0 %):
+      mm/h  periods    model  thresholds
+         0       20     0.0%        0.0%
+         1        5   100.0%       20.0%
+```
+
+(simulated rain of the tests). Then in the workflow: `{"type": "rain", "model": "../models/rain.json"}`.
+With TensorFlow installed it also writes the model as **TensorFlow Lite** next to it
+(`models/rain.tflite`: 9 rain features in, the probability of rain out, the normalization built
+in; `--no-tflite` leaves it out). `opennve.train_rain_model()` returns the model and the report.
+
+**`--network cnn`:** a small convolutional network on **images of the events** instead of the
+nine features, for rain that the features miss (rain in storm and wind against leaves moving in the
+wind, for instance). Per period an image of the sensor at `--image` (320x180) with the count of
+all events and `--slices` (8) short time slices of `--slice-ms` (10 ms), in which a drop is a short
+streak and a leaf a blob; 5 strided convolutions (`--filters` 16), global pooling, one output.
+About 40 M multiply-adds per period, trained with TensorFlow (`--epochs` 20, mirrored images,
+the classes balanced, the best epoch on the validation periods). It writes `rain_cnn.json`
+(give this to the step), `.keras`, `.tflite` and `_int8.tflite` (for a Raspberry Pi: the step takes
+the `.tflite` files too, with the `.json` next to them). The images take memory: about 1 MB per
+period at 320x180 (`--step-ms 500` or `--max-periods` for many recordings).
+
+```sh
+opennve rain-train "data/rain/*.h5" --validation "data/rain_check/*.h5" --network cnn --output models/rain_cnn.json
+```
+
+## `opennve rain-export <model.json> [--output model.tflite]`
+
+Writes a rain model as TensorFlow Lite, for instance one trained without TensorFlow. The step
+`rain` takes the `.tflite` as well (threshold and period from the `.json` of the same name);
+`opennve.load_rain_model(path)` loads either.
+
 ## `opennve network <model>`
 
 Shows the layers of a model (`.keras`, `.h5`, `.tflite`, SavedModel) or weight file (`.weights.h5`),

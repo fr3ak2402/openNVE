@@ -549,11 +549,21 @@ class RainStep(Step):
     (each camera on its own). Put the step right after the source; calibrate the thresholds with
     opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the last features in
     item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
+
+    With a trained rain model (model: path of the .json or .tflite from opennve rain-train, relative
+    to the workflows file) the model judges every period instead of the thresholds (min_... and
+    max_angle are then not used; the period is the model's, model_threshold overrides its
+    threshold); the hysteresis stays. item.data["rain"]["probability"] holds its last probability.
+    drop: false keeps rainy blocks too and only marks them (item.data["rain"]["raining"]), for
+    instance to show rain in the live view.
     """
 
     PARAMETERS = {
         **{field.name: field.default for field in dataclasses.fields(RainConfig)},
         "scope": "all",
+        "model": None,
+        "model_threshold": None,
+        "drop": True,
     }
     MAX_THREADS = 1  # the rain state goes from block to block
     ORDERED = True
@@ -563,9 +573,33 @@ class RainStep(Step):
 
         if self.params["scope"] not in ("all", "camera"):
             raise ValueError("step rain: scope must be all or camera")
-        settings = {key: value for key, value in self.params.items() if key != "scope"}
+        if not isinstance(self.params["drop"], bool):
+            raise ValueError("step rain: drop must be true or false")
+        settings = {key: value for key, value in self.params.items()
+                    if key not in ("scope", "model", "model_threshold", "drop")}
+        self.model = None
+        self.probability = None
+        judge = None
+        threshold = self.params["model_threshold"]
+        if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
+                                      or not 0 <= threshold <= 1):
+            raise ValueError("step rain: model_threshold must be a number between 0 and 1")
+        if self.params["model"] is not None:
+            from ...events.rain_model import load_rain_model
+
+            if not isinstance(self.params["model"], str) or not self.params["model"]:
+                raise ValueError("step rain: model must be the path of a rain model (.json or .tflite)")
+            self.model = load_rain_model(self.context.path(self.params["model"]))
+            settings["period_ms"] = self.model.period_ms
+            limit = self.model.threshold if threshold is None else float(threshold)
+
+            def judge(features, model=self.model, limit=limit):
+                self.probability = model.probability_of(features, self.monitor.current)
+                return self.probability >= limit
+        elif threshold is not None:
+            raise ValueError("step rain: model_threshold needs a model")
         self.config = RainConfig.from_dict(settings)
-        self.monitor = RainMonitor(self.config, self.params["scope"])
+        self.monitor = RainMonitor(self.config, self.params["scope"], judge)
         self.rain_blocks = 0
         self.periods = 0
 
@@ -579,11 +613,16 @@ class RainStep(Step):
             self.periods += now
             where = "" if self.params["scope"] == "all" else f" ({item.camera})"
             values = ", ".join(f"{name} {features[name]:.2f}" for name in ("rate", "coverage", "verticality", "fall"))
+            if self.model is not None and self.probability is not None:
+                values = f"probability {self.probability:.2f}, {values}"
             self.context.log(f"[{self.context.workflow}] rain {'started' if now else 'stopped'}{where} at "
                              f"{item.end_t / 1e6:.1f} s: {values}")
         if raining:
             self.rain_blocks += 1
-            return None
+            if self.params["drop"]:
+                return None
         features = self.monitor.features.get(item.camera)
-        item.data["rain"] = {**(features or {}), "raining": False}
+        item.data["rain"] = {**(features or {}), "raining": raining}
+        if self.model is not None and self.probability is not None:
+            item.data["rain"]["probability"] = self.probability
         return item

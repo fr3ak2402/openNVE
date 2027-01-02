@@ -459,6 +459,25 @@ def _rain(args) -> int:
                     "summary": {name: summarize(values) for name, values in rows.items()}}
     if rows.get("rain") and rows.get("dry"):
         result["suggested"] = suggest_thresholds(rows["rain"], rows["dry"])
+    if args.model:
+        from .events.rain_model import collect_periods, evaluate_rain_model, load_rain_model
+
+        try:
+            model = load_rain_model(args.model)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        checked = []
+        for name, whole in (("recordings", None), ("rain", True), ("dry", False)):
+            if groups[name]:
+                try:
+                    checked += collect_periods(groups[name], period_ms=model.period_ms, step_ms=model.period_ms,
+                                               config=config, whole=whole, max_periods=args.max_blocks,
+                                               image=getattr(model, "image", None))  # the rain cnn: its images
+                except ValueError:
+                    pass  # recordings without sections or labels: no targets, no scores
+        if checked:
+            result["model"] = {"path": args.model, **evaluate_rain_model(model, checked, config)}
     if args.csv:
         import csv
 
@@ -493,6 +512,102 @@ def _rain(args) -> int:
                   f"dry below {values['dry_below'] * 100:5.1f} %{mark}")
             step[f"min_{feature}"] = round(values["threshold"], 3) if values["separates"] else None
         print("\nstep: " + json.dumps({"type": "rain", **step}))
+    if "model" in result:
+        print(f"\nrain model {args.model} against the thresholds (periods of the model):")
+        print(f"  {'':<22}{'precision':>10}{'recall':>9}{'F1':>8}{'accuracy':>10}")
+        for key, title in (("model", "rain model"), ("thresholds", "thresholds (no model)")):
+            values = result["model"][key]
+            print(f"  {title:<22}{values['precision'] * 100:>9.1f}%{values['recall'] * 100:>8.1f}%"
+                  f"{values['f1'] * 100:>7.1f}%{values['accuracy'] * 100:>9.1f}%")
+        if result["model"].get("model_by_intensity"):
+            print(f"  {'mm/h':>8}{'periods':>9}{'model':>9}")
+            for entry in result["model"]["model_by_intensity"]:
+                print(f"  {entry['rain_mm_h']:>8g}{entry['periods']:>9}{entry['judged_rainy'] * 100:>8.1f}%")
+    return 0
+
+
+def _expand_paths(patterns) -> list[str]:
+    import glob
+
+    paths = []
+    for pattern in patterns or []:
+        matches = sorted(glob.glob(pattern, recursive=True))
+        paths.extend(matches or [pattern])
+    return paths
+
+
+def _rain_train(args) -> int:
+    from .events.rain_model import rain_report, train_rain_model
+
+    groups = {name: _expand_paths(getattr(args, name)) for name in ("recordings", "rain", "dry", "validation")}
+    missing = [path for paths in groups.values() for path in paths if not os.path.exists(path)]
+    if missing:
+        print(f"not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not (groups["recordings"] or groups["rain"] or groups["dry"]):
+        print("opennve rain-train needs labeled recordings (or --rain and --dry)", file=sys.stderr)
+        return 2
+    say = None if args.json else (lambda message: print(message, flush=True))
+    image = None
+    if args.network == "cnn":
+        try:
+            width, height = (int(value) for value in args.image.lower().split("x"))
+        except ValueError:
+            print("error: --image is WIDTHxHEIGHT, for instance 320x180", file=sys.stderr)
+            return 2
+        image = {"width": width, "height": height, "slices": args.slices, "slice_ms": args.slice_ms}
+    output = args.output or ("models/rain_cnn.json" if args.network == "cnn" else "models/rain.json")
+    try:
+        model, report = train_rain_model(
+            groups["recordings"], validation=groups["validation"] or None, rain=groups["rain"], dry=groups["dry"],
+            period_ms=args.period_ms, step_ms=args.step_ms, rain_labels=args.labels, min_share=args.min_share,
+            min_mm_h=args.min_mm_h, hidden=args.hidden, epochs=args.epochs, seed=args.seed,
+            max_periods=args.max_periods, say=say, network=args.network, image=image, filters=args.filters,
+            batch_size=args.batch_size, spread=args.spread)
+    except ImportError as error:
+        print(f"error: the rain cnn needs TensorFlow ({error})", file=sys.stderr)
+        return 2
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    saved = model.save(output)
+    report["model"] = str(saved)
+    if args.network == "cnn":
+        report["files"] = model.info.get("files", {})
+    elif not args.no_tflite:
+        try:
+            report["tflite"] = str(model.to_tflite(pathlib.Path(saved).with_suffix(".tflite")))
+        except ImportError:
+            report["tflite"] = None  # no TensorFlow: opennve rain-export later
+    if args.json:
+        print(json.dumps(report, indent=4))
+        return 0
+    print()
+    print(rain_report(report))
+    print(f"\n  model  {saved}")
+    if report.get("tflite"):
+        print(f"  tflite {report['tflite']}")
+    for name, file in (report.get("files") or {}).items():
+        print(f"  {name:<6} {file}")
+    print('  step   {"type": "rain", "model": "<path of the model, relative to the workflows file>"}')
+    return 0
+
+
+def _rain_export(args) -> int:
+    from .events.rain_model import RainModel
+
+    try:
+        model = RainModel.load(args.model)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    output = pathlib.Path(args.output or pathlib.Path(args.model).with_suffix(".tflite"))
+    try:
+        written = model.to_tflite(output)
+    except ImportError:
+        print("error: writing TensorFlow Lite needs TensorFlow (pip install tensorflow)", file=sys.stderr)
+        return 2
+    print(f"tflite {written} ({written.stat().st_size} bytes): 9 rain features in, probability of rain out")
     return 0
 
 
@@ -1096,8 +1211,69 @@ def main(argv=None) -> int:
     command.add_argument("--cell", type=int, default=16, help="cell size in pixels for the coverage (default 16)")
     command.add_argument("--slice-ms", type=float, default=10.0, help="time slices (default 10)")
     command.add_argument("--csv", help="write the features of every block to this CSV file")
+    command.add_argument("--model", help="a trained rain model (.json from opennve rain-train): judge the blocks "
+                                         "with it instead of the thresholds, and with --rain / --dry or recordings "
+                                         "with sections or labels: precision and recall")
     command.add_argument("--json", action="store_true", help="output as JSON")
     command.set_defaults(function=_rain)
+
+    command = commands.add_parser(
+        "rain-train", help="train a rain model (small neural network) for the workflow step rain from labeled recordings",
+        description="Learns from recordings which periods of events are rainy: the features of the step rain go "
+                    "through a small neural network (--network mlp: numpy, no TensorFlow), or images of the events "
+                    "through a small convolutional network (--network cnn: TensorFlow). Rain per period from a table of sections "
+                    "in the recording (dataset abschnitte / sections with the rain in mm/h), else from event labels "
+                    "(--labels, --min-share), else from whole recordings (--rain / --dry).",
+        epilog="example: opennve rain-train data/rain1.h5 --validation data/rain2.h5 --output models/rain.json\n"
+               'then in the workflow: {"type": "rain", "model": "../models/rain.json"}',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    command.add_argument("recordings", nargs="*", help="labeled recordings (.h5 / .hdf5 / .raw, globs allowed)")
+    command.add_argument("--rain", nargs="+", help="recordings that are rainy throughout")
+    command.add_argument("--dry", nargs="+", help="recordings without rain")
+    command.add_argument("--validation", nargs="+", help="recordings to check the model on (not used in training; "
+                                                         "default: the last 20 %% of each training recording)")
+    command.add_argument("--period-ms", type=float, default=1000.0, help="length of a period (default 1000)")
+    command.add_argument("--step-ms", type=float, default=250.0,
+                         help="a new period every ... ms (overlapping, more training data; default 250)")
+    command.add_argument("--labels", type=int, nargs="+", default=[1], help="event labels of rain (default 1)")
+    command.add_argument("--min-share", type=float, default=0.05,
+                         help="with event labels: a period is rainy if at least this share of its events has a "
+                              "rain label (default 0.05)")
+    command.add_argument("--min-mm-h", type=float, default=0.01,
+                         help="with sections: a period is rainy from this rain in mm/h (default 0.01)")
+    command.add_argument("--network", choices=["mlp", "cnn"], default="mlp",
+                         help="mlp: small network on the nine rain features (numpy, default); cnn: convolutional "
+                              "network on images of the events (TensorFlow; for rain the features miss, for "
+                              "instance in storm and wind)")
+    command.add_argument("--hidden", type=int, default=16, help="mlp: hidden units (default 16)")
+    command.add_argument("--epochs", type=int, help="training epochs (default 300 for mlp, 20 for cnn)")
+    command.add_argument("--image", default="320x180", help="cnn: size of the images of the events (default 320x180)")
+    command.add_argument("--slices", type=int, default=8, help="cnn: short time slices per period (default 8)")
+    command.add_argument("--slice-ms", type=float, default=10.0, help="cnn: length of a slice (default 10)")
+    command.add_argument("--filters", type=int, default=16, help="cnn: filters of the first layer (default 16)")
+    command.add_argument("--batch-size", type=int, default=32, help="cnn: batch size (default 32)")
+    command.add_argument("--max-periods", type=int, help="at most this many periods per recording (the first ones)")
+    command.add_argument("--spread", action="store_true",
+                         help="with --max-periods: spread the periods evenly over each whole recording instead of "
+                              "its first minutes (HDF5 jumps to them; more variety from long recordings)")
+    command.add_argument("--seed", type=int, default=0)
+    command.add_argument("--output", help="model file (default models/rain.json, with --network cnn "
+                                          "models/rain_cnn.json and its .keras, .tflite and _int8.tflite)")
+    command.add_argument("--no-tflite", action="store_true",
+                         help="do not write the TensorFlow Lite model next to it (written if TensorFlow is installed)")
+    command.add_argument("--json", action="store_true", help="output the report as JSON")
+    command.set_defaults(function=_rain_train)
+
+    command = commands.add_parser(
+        "rain-export", help="write a rain model (.json from opennve rain-train) as TensorFlow Lite (.tflite)",
+        description="The network of the rain model as TensorFlow Lite: 9 rain features in, the probability of rain "
+                    "out (normalization built in). Needs TensorFlow.",
+        epilog="example: opennve rain-export models/rain.json   (writes models/rain.tflite)",
+    )
+    command.add_argument("model", help="the rain model (.json)")
+    command.add_argument("--output", help="the .tflite (default: next to the model)")
+    command.set_defaults(function=_rain_export)
 
     command = commands.add_parser(
         "transfer", help="copy trained weights into another network of the same layers and check them",
