@@ -563,7 +563,7 @@ def _rain_train(args) -> int:
             period_ms=args.period_ms, step_ms=args.step_ms, rain_labels=args.labels, min_share=args.min_share,
             min_mm_h=args.min_mm_h, hidden=args.hidden, epochs=args.epochs, seed=args.seed,
             max_periods=args.max_periods, say=say, network=args.network, image=image, filters=args.filters,
-            batch_size=args.batch_size)
+            batch_size=args.batch_size, spread=args.spread)
     except ImportError as error:
         print(f"error: the rain cnn needs TensorFlow ({error})", file=sys.stderr)
         return 2
@@ -1253,7 +1253,10 @@ def main(argv=None) -> int:
     command.add_argument("--slice-ms", type=float, default=10.0, help="cnn: length of a slice (default 10)")
     command.add_argument("--filters", type=int, default=16, help="cnn: filters of the first layer (default 16)")
     command.add_argument("--batch-size", type=int, default=32, help="cnn: batch size (default 32)")
-    command.add_argument("--max-periods", type=int, help="at most this many periods per recording")
+    command.add_argument("--max-periods", type=int, help="at most this many periods per recording (the first ones)")
+    command.add_argument("--spread", action="store_true",
+                         help="with --max-periods: spread the periods evenly over each whole recording instead of "
+                              "its first minutes (HDF5 jumps to them; more variety from long recordings)")
     command.add_argument("--seed", type=int, default=0)
     command.add_argument("--output", help="model file (default models/rain.json, with --network cnn "
                                           "models/rain_cnn.json and its .keras, .tflite and _int8.tflite)")

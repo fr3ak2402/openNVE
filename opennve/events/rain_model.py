@@ -301,49 +301,83 @@ def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: 
                     config: typing.Optional[RainConfig] = None, rain_labels: typing.Sequence[int] = (1,),
                     min_share: float = 0.05, min_mm_h: float = 0.01, whole: typing.Optional[bool] = None,
                     max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None,
-                    image: typing.Optional[dict] = None) -> list[dict]:
+                    image: typing.Optional[dict] = None, spread: bool = False) -> list[dict]:
     """The features and targets of overlapping periods of the recordings: [{file, start_s, end_s,
     features, target (True / False), rain_mm_h (with sections), image (with image: the input of the
-    rain cnn)}]. Periods without a target are left out."""
+    rain cnn)}]. Periods without a target are left out. max_periods: at most this many per
+    recording, the first ones, or with spread evenly spread over the whole recording (HDF5 files
+    jump to them: quick for long recordings, and more variety than their first minutes)."""
     from ..recordings import open_recording
     from .rain_cnn import cnn_input
     from .window import EventWindow
 
     if step_ms <= 0 or period_ms <= 0 or period_ms % step_ms > 1e-6:
         raise ValueError("period_ms must be a multiple of step_ms (both > 0)")
+    if spread and not max_periods:
+        raise ValueError("spread needs max_periods (how many periods per recording)")
     config = config or RainConfig()
     parts_per_period = int(round(period_ms / step_ms))
     rows: list[dict] = []
+
+    def row_of(name, parts, sections):
+        first, last = parts[0], parts[-1]
+        events = np.concatenate([part.polarity_events for part in parts])
+        target = _period_target(first.start_t, last.end_t, events, sections, rain_labels, min_share, min_mm_h, whole)
+        if target is None:
+            return None
+        period = EventWindow(first.camera, first.start_t, last.end_t, first.width, first.height, events)
+        row = {"file": name, "start_s": first.start_t / 1e6, "end_s": last.end_t / 1e6,
+               "features": rain_features(period, config), "target": target}
+        if image is not None:
+            row["image"] = cnn_input(period, **image)
+        if sections is not None and whole is None:
+            inside = np.flatnonzero((sections[:, 0] <= first.start_t) & (sections[:, 1] >= last.end_t))
+            row["rain_mm_h"] = float(sections[inside[0], 2])
+        return row
+
     for path in paths:
         name = os.path.basename(os.fspath(path))
         sections = read_sections(path)
         if say:
-            say(f"reading {name}" + (f" ({len(sections)} sections)" if sections is not None else ""))
-        recent: collections.deque = collections.deque(maxlen=parts_per_period)
+            say(f"reading {name}" + (f" ({len(sections)} sections)" if sections is not None else "")
+                + (f", {max_periods} periods spread over it" if spread else ""))
         count = 0
+        if spread:
+            options = {"chunk_events": 50_000, "estimate_size": True} if pathlib.Path(path).suffix.lower() in (".h5", ".hdf5", ".h") else {}
+            with open_recording(path, window={"duration_ms": step_ms}, **options) as recording:
+                first_t, last_t = recording.time_range()
+                span = max(0, last_t - first_t - 2 * period_ms * 1000)
+                for position in range(int(max_periods)):
+                    target_t = first_t + span * (position + 0.5) / max_periods
+                    recording.seek(target_t)
+                    parts: list = []
+                    while len(parts) < parts_per_period:
+                        windows = recording.read_windows(step_ms)
+                        if windows is None:
+                            break
+                        parts += [window for window in windows if window.start_t >= target_t]
+                    if len(parts) < parts_per_period:
+                        break
+                    row = row_of(name, parts[:parts_per_period], sections)
+                    if row is not None:
+                        rows.append(row)
+                        count += 1
+                    if say and (position + 1) % 200 == 0:
+                        say(f"  {name}: {position + 1} of {max_periods} places")
+            continue
+        recent: collections.deque = collections.deque(maxlen=parts_per_period)
         with open_recording(path, window={"duration_ms": step_ms}) as recording:
             for window in recording.windows():
                 recent.append(window)
                 if len(recent) < parts_per_period:
                     continue
-                first, last = recent[0], recent[-1]
-                events = np.concatenate([part.polarity_events for part in recent])
-                target = _period_target(first.start_t, last.end_t, events, sections, rain_labels, min_share,
-                                        min_mm_h, whole)
-                if target is None:
+                row = row_of(name, list(recent), sections)
+                if row is None:
                     continue
-                period = EventWindow(first.camera, first.start_t, last.end_t, first.width, first.height, events)
-                row = {"file": name, "start_s": first.start_t / 1e6, "end_s": last.end_t / 1e6,
-                       "features": rain_features(period, config), "target": target}
-                if image is not None:
-                    row["image"] = cnn_input(period, **image)
-                if sections is not None and whole is None:
-                    inside = np.flatnonzero((sections[:, 0] <= first.start_t) & (sections[:, 1] >= last.end_t))
-                    row["rain_mm_h"] = float(sections[inside[0], 2])
                 rows.append(row)
                 count += 1
                 if say and count % 200 == 0:
-                    say(f"  {name}: {count} periods, {last.end_t / 1e6:.0f} s")
+                    say(f"  {name}: {count} periods, {recent[-1].end_t / 1e6:.0f} s")
                 if max_periods is not None and count >= max_periods:
                     break
     return rows
@@ -422,7 +456,7 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
                      hidden: int = 16, epochs: typing.Optional[int] = None, seed: int = 0,
                      max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None,
                      network: str = "mlp", image: typing.Optional[dict] = None, filters: int = 16,
-                     batch_size: int = 32, learning_rate: float = 1e-3):
+                     batch_size: int = 32, learning_rate: float = 1e-3, spread: bool = False):
     """Trains a rain model; returns it and the report (periods, validation of the model and of the
     rule-based thresholds, per rain intensity). network: "mlp" (the nine features, numpy; epochs
     default 300) or "cnn" (images of the events, TensorFlow, see opennve.events.rain_cnn; epochs
@@ -436,7 +470,8 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
     image = image_settings(image) if network == "cnn" else None
     epochs = epochs or (20 if network == "cnn" else 300)
     options = dict(period_ms=period_ms, step_ms=step_ms, config=config, rain_labels=list(rain_labels),
-                   min_share=min_share, min_mm_h=min_mm_h, max_periods=max_periods, say=say, image=image)
+                   min_share=min_share, min_mm_h=min_mm_h, max_periods=max_periods, say=say, image=image,
+                   spread=spread)
     rows = collect_periods(list(recordings), **options)
     rows += collect_periods(list(rain), whole=True, **options)
     rows += collect_periods(list(dry), whole=False, **options)

@@ -70,6 +70,12 @@ def test_sections_and_targets(recordings):
                                                   True, True, False, False]
     with pytest.raises(ValueError, match="multiple"):
         collect_periods([train], period_ms=1000, step_ms=300)
+    # spread: periods at evenly spread places of the whole recording
+    spread = collect_periods([train], period_ms=1000, step_ms=250, max_periods=6, spread=True, whole=False)
+    assert len(spread) == 6 and spread[0]["start_s"] < 2 and spread[-1]["start_s"] >= 11
+    assert all(b["start_s"] - a["start_s"] > 1.5 for a, b in zip(spread, spread[1:]))
+    with pytest.raises(ValueError, match="spread needs"):
+        collect_periods([train], spread=True)
 
 
 def test_train_and_check(recordings):

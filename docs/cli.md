@@ -313,7 +313,10 @@ measures. What is rain in the training data, per period (`--period-ms`, default 
   label (`--labels`, default 1);
 - `--rain` / `--dry`: recordings that are rainy or dry throughout.
 
-A new period starts every `--step-ms` (250: overlapping, four times the training data). The model
+A new period starts every `--step-ms` (250: overlapping, four times the training data).
+`--max-periods` takes at most that many per recording, the first ones; with `--spread` evenly
+spread over each whole recording instead (HDF5 jumps to them), for instance a few hundred seconds
+from an hour of recordings without rain as `--dry`. The model
 is checked on `--validation` recordings (not used in training) or on the last 20 % of each
 training recording, against the thresholds of the step without a model, and per rain intensity
 (which light rain it still finds, and that dry sections stay at 0 %).
