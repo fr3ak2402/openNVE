@@ -340,15 +340,17 @@ def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: 
         sections = read_sections(path)
         if say:
             say(f"reading {name}" + (f" ({len(sections)} sections)" if sections is not None else "")
-                + (f", {max_periods} periods spread over it" if spread else ""))
+                + (f", up to {max_periods} periods spread over it" if spread else ""))
         count = 0
         if spread:
             options = {"chunk_events": 50_000, "estimate_size": True} if pathlib.Path(path).suffix.lower() in (".h5", ".hdf5", ".h") else {}
             with open_recording(path, window={"duration_ms": step_ms}, **options) as recording:
                 first_t, last_t = recording.time_range()
                 span = max(0, last_t - first_t - 2 * period_ms * 1000)
-                for position in range(int(max_periods)):
-                    target_t = first_t + span * (position + 0.5) / max_periods
+                # never closer than step_ms: a short recording gives what it has, not max_periods copies
+                places = max(1, min(int(max_periods), int(span // (step_ms * 1000)) + 1))
+                for position in range(places):
+                    target_t = first_t + span * (position + 0.5) / places
                     recording.seek(target_t)
                     parts: list = []
                     while len(parts) < parts_per_period:
@@ -363,7 +365,7 @@ def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: 
                         rows.append(row)
                         count += 1
                     if say and (position + 1) % 200 == 0:
-                        say(f"  {name}: {position + 1} of {max_periods} places")
+                        say(f"  {name}: {position + 1} of {places} places")
             continue
         recent: collections.deque = collections.deque(maxlen=parts_per_period)
         with open_recording(path, window={"duration_ms": step_ms}) as recording:

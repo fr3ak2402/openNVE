@@ -74,6 +74,8 @@ def test_sections_and_targets(recordings):
     spread = collect_periods([train], period_ms=1000, step_ms=250, max_periods=6, spread=True, whole=False)
     assert len(spread) == 6 and spread[0]["start_s"] < 2 and spread[-1]["start_s"] >= 11
     assert all(b["start_s"] - a["start_s"] > 1.5 for a, b in zip(spread, spread[1:]))
+    # a short recording gives at most one period every step_ms, not max_periods copies
+    assert len(collect_periods([train], period_ms=1000, step_ms=1000, max_periods=500, spread=True, whole=False)) == 12
     with pytest.raises(ValueError, match="spread needs"):
         collect_periods([train], spread=True)
 
