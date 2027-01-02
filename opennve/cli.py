@@ -547,18 +547,33 @@ def _rain_train(args) -> int:
         print("opennve rain-train needs labeled recordings (or --rain and --dry)", file=sys.stderr)
         return 2
     say = None if args.json else (lambda message: print(message, flush=True))
+    image = None
+    if args.network == "cnn":
+        try:
+            width, height = (int(value) for value in args.image.lower().split("x"))
+        except ValueError:
+            print("error: --image is WIDTHxHEIGHT, for instance 320x180", file=sys.stderr)
+            return 2
+        image = {"width": width, "height": height, "slices": args.slices, "slice_ms": args.slice_ms}
+    output = args.output or ("models/rain_cnn.json" if args.network == "cnn" else "models/rain.json")
     try:
         model, report = train_rain_model(
             groups["recordings"], validation=groups["validation"] or None, rain=groups["rain"], dry=groups["dry"],
             period_ms=args.period_ms, step_ms=args.step_ms, rain_labels=args.labels, min_share=args.min_share,
             min_mm_h=args.min_mm_h, hidden=args.hidden, epochs=args.epochs, seed=args.seed,
-            max_periods=args.max_periods, say=say)
+            max_periods=args.max_periods, say=say, network=args.network, image=image, filters=args.filters,
+            batch_size=args.batch_size)
+    except ImportError as error:
+        print(f"error: the rain cnn needs TensorFlow ({error})", file=sys.stderr)
+        return 2
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    saved = model.save(args.output)
+    saved = model.save(output)
     report["model"] = str(saved)
-    if not args.no_tflite:
+    if args.network == "cnn":
+        report["files"] = model.info.get("files", {})
+    elif not args.no_tflite:
         try:
             report["tflite"] = str(model.to_tflite(pathlib.Path(saved).with_suffix(".tflite")))
         except ImportError:
@@ -571,6 +586,8 @@ def _rain_train(args) -> int:
     print(f"\n  model  {saved}")
     if report.get("tflite"):
         print(f"  tflite {report['tflite']}")
+    for name, file in (report.get("files") or {}).items():
+        print(f"  {name:<6} {file}")
     print('  step   {"type": "rain", "model": "<path of the model, relative to the workflows file>"}')
     return 0
 
@@ -1223,11 +1240,21 @@ def main(argv=None) -> int:
                               "rain label (default 0.05)")
     command.add_argument("--min-mm-h", type=float, default=0.01,
                          help="with sections: a period is rainy from this rain in mm/h (default 0.01)")
-    command.add_argument("--hidden", type=int, default=16, help="hidden units of the network (default 16)")
-    command.add_argument("--epochs", type=int, default=300, help="training epochs (default 300)")
+    command.add_argument("--network", choices=["mlp", "cnn"], default="mlp",
+                         help="mlp: small network on the nine rain features (numpy, default); cnn: convolutional "
+                              "network on images of the events (TensorFlow; for rain the features miss, for "
+                              "instance in storm and wind)")
+    command.add_argument("--hidden", type=int, default=16, help="mlp: hidden units (default 16)")
+    command.add_argument("--epochs", type=int, help="training epochs (default 300 for mlp, 20 for cnn)")
+    command.add_argument("--image", default="320x180", help="cnn: size of the images of the events (default 320x180)")
+    command.add_argument("--slices", type=int, default=8, help="cnn: short time slices per period (default 8)")
+    command.add_argument("--slice-ms", type=float, default=10.0, help="cnn: length of a slice (default 10)")
+    command.add_argument("--filters", type=int, default=16, help="cnn: filters of the first layer (default 16)")
+    command.add_argument("--batch-size", type=int, default=32, help="cnn: batch size (default 32)")
     command.add_argument("--max-periods", type=int, help="at most this many periods per recording")
     command.add_argument("--seed", type=int, default=0)
-    command.add_argument("--output", default="models/rain.json", help="model file (default models/rain.json)")
+    command.add_argument("--output", help="model file (default models/rain.json, with --network cnn "
+                                          "models/rain_cnn.json and its .keras, .tflite and _int8.tflite)")
     command.add_argument("--no-tflite", action="store_true",
                          help="do not write the TensorFlow Lite model next to it (written if TensorFlow is installed)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")

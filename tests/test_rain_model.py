@@ -172,3 +172,51 @@ def test_tflite(recordings, tmp_path, capsys):
     assert main(["rain", str(check), "--model", str(tflite), "--json"]) == 0
     with pytest.raises(ValueError, match="not found"):
         load_rain_model(tmp_path / "missing.tflite")
+
+
+LONG = [(5, 0.0), (5, 2.0), (5, 0.0), (5, 8.0), (5, 0.0), (5, 4.0)]
+
+
+def test_cnn(tmp_path, capsys):
+    pytest.importorskip("tensorflow")
+    from opennve.cli import main
+    from opennve.events.rain_cnn import CnnRainModel, cnn_input
+
+    train, check = _recording(tmp_path / "long.h5", 3, LONG), _recording(tmp_path / "long_check.h5", 4, LONG)
+    image = {"width": 80, "height": 60, "slices": 4, "slice_ms": 10.0}
+    rows = collect_periods([check], period_ms=1000, step_ms=1000, image=image)
+    assert rows[0]["image"].shape == (60, 80, 5) and rows[0]["image"].dtype == np.float16
+    assert 0 <= float(rows[0]["image"].max()) <= 1
+    model, report = train_rain_model([train], validation=[check], step_ms=250, network="cnn", image=image,
+                                     epochs=15, filters=8)
+    assert report["network"] == "cnn" and "CNN on images of 80 x 60" in opennve.rain_report(report)
+    assert report["validation"]["model"]["accuracy"] > 0.8, report["validation"]["model"]
+    saved = model.save(tmp_path / "models" / "rain_cnn.json")
+    for name in ("rain_cnn.keras", "rain_cnn.tflite", "rain_cnn_int8.tflite"):
+        assert (tmp_path / "models" / name).exists()
+    # the .json and both .tflite load as the rain cnn and agree with the keras model
+    keras_p = model.row_probabilities(rows)
+    for path in (saved, tmp_path / "models" / "rain_cnn.tflite"):
+        loaded = opennve.load_rain_model(path)
+        assert isinstance(loaded, CnnRainModel) and loaded.period_ms == 1000
+        assert np.allclose(loaded.row_probabilities(rows), keras_p, atol=1e-3)
+    int8 = opennve.load_rain_model(tmp_path / "models" / "rain_cnn_int8.tflite")
+    assert np.mean((int8.row_probabilities(rows) >= 0.5) == (keras_p >= 0.5)) >= 0.9
+    from opennve.events.window import EventWindow
+    window = EventWindow("c", 0, 1_000_000, WIDTH, HEIGHT, np.zeros(0, dtype=[("t", "<i8"), ("x", "<u2"), ("y", "<u2"), ("on", "?")]))
+    assert cnn_input(window, **image).sum() == 0
+    with pytest.raises(ValueError, match="needs the events"):
+        int8.probability_of({})
+    # the step rain with the rain cnn
+    workflow = opennve.Workflow.from_steps("rain", [
+        {"type": "hdf5", "path": str(check), "block_ms": 500},
+        {"type": "rain", "model": str(saved), "on_windows": 1, "off_windows": 1, "drop": False},
+        {"type": "collect"}])
+    workflow.run()
+    marked = [item.data["rain"]["raining"] for item in workflow.results]
+    assert 20 <= sum(marked) <= 40 and "probability" in workflow.results[-1].data["rain"]
+    # the command
+    assert main(["rain-train", str(train), "--network", "cnn", "--image", "80x60", "--slices", "4", "--epochs", "2",
+                 "--filters", "8", "--step-ms", "1000", "--output", str(tmp_path / "cli.json")]) == 0
+    assert "int8" in capsys.readouterr().out and (tmp_path / "cli_int8.tflite").exists()
+    assert main(["rain-train", str(train), "--network", "cnn", "--image", "big"]) == 2

@@ -594,7 +594,7 @@ class RainStep(Step):
             limit = self.model.threshold if threshold is None else float(threshold)
 
             def judge(features, model=self.model, limit=limit):
-                self.probability = model.probability(features)
+                self.probability = model.probability_of(features, self.monitor.current)
                 return self.probability >= limit
         elif threshold is not None:
             raise ValueError("step rain: model_threshold needs a model")

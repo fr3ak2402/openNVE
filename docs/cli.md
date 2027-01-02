@@ -338,6 +338,21 @@ With TensorFlow installed it also writes the model as **TensorFlow Lite** next t
 (`models/rain.tflite`: 9 rain features in, the probability of rain out, the normalization built
 in; `--no-tflite` leaves it out). `opennve.train_rain_model()` returns the model and the report.
 
+**`--network cnn`:** a small convolutional network on **images of the events** instead of the
+nine features, for rain that the features miss (rain in storm and wind against leaves moving in the
+wind, for instance). Per period an image of the sensor at `--image` (320x180) with the count of
+all events and `--slices` (8) short time slices of `--slice-ms` (10 ms), in which a drop is a short
+streak and a leaf a blob; 5 strided convolutions (`--filters` 16), global pooling, one output.
+About 40 M multiply-adds per period, trained with TensorFlow (`--epochs` 20, mirrored images,
+the classes balanced, the best epoch on the validation periods). It writes `rain_cnn.json`
+(give this to the step), `.keras`, `.tflite` and `_int8.tflite` (for a Raspberry Pi: the step takes
+the `.tflite` files too, with the `.json` next to them). The images take memory: about 1 MB per
+period at 320x180 (`--step-ms 500` or `--max-periods` for many recordings).
+
+```sh
+opennve rain-train "data/rain/*.h5" --validation "data/rain_check/*.h5" --network cnn --output models/rain_cnn.json
+```
+
 ## `opennve rain-export <model.json> [--output model.tflite]`
 
 Writes a rain model as TensorFlow Lite, for instance one trained without TensorFlow. The step

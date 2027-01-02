@@ -98,6 +98,15 @@ class RainModel:
     def rainy(self, features: dict, threshold: typing.Optional[float] = None) -> bool:
         return self.probability(features) >= (self.threshold if threshold is None else threshold)
 
+    def probability_of(self, features: dict, window=None) -> float:
+        """Probability of rain of a period (this model needs only its features)."""
+        return self.probability(features)
+
+    def row_probabilities(self, rows: typing.Sequence[dict]) -> np.ndarray:
+        if not rows:
+            return np.zeros(0, np.float32)
+        return self.probabilities(np.stack([feature_vector(row["features"]) for row in rows]))
+
     def to_dict(self) -> dict:
         return {"format": FORMAT, "kind": KIND, "features": list(MODEL_FEATURES), "threshold": float(self.threshold),
                 "period_ms": float(self.period_ms), "mean": self.mean.tolist(), "scale": self.scale.tolist(),
@@ -198,26 +207,52 @@ class TfliteRainModel:
     def rainy(self, features: dict, threshold: typing.Optional[float] = None) -> bool:
         return self.probability(features) >= (self.threshold if threshold is None else threshold)
 
+    def probability_of(self, features: dict, window=None) -> float:
+        return self.probability(features)
+
+    def row_probabilities(self, rows: typing.Sequence[dict]) -> np.ndarray:
+        if not rows:
+            return np.zeros(0, np.float32)
+        return self.probabilities(np.stack([feature_vector(row["features"]) for row in rows]))
+
+
+def _kind(path: pathlib.Path) -> typing.Optional[str]:
+    try:
+        return json.loads(path.read_text()).get("kind")
+    except (OSError, ValueError, AttributeError):
+        return None
+
 
 def load_rain_model(path):
-    """A RainModel (.json) or TfliteRainModel (.tflite); ValueError."""
+    """A rain model from a file: RainModel (.json of the MLP), CnnRainModel (.json of the rain
+    cnn, or one of its .tflite files) or TfliteRainModel (.tflite of the MLP); ValueError."""
+    from .rain_cnn import KIND as CNN_KIND, CnnRainModel
+
     path = pathlib.Path(path)
-    if path.suffix.lower() != ".tflite":
-        return RainModel.load(path)
     if not path.exists():
         raise ValueError(f"rain model {path}: not found")
+    if path.suffix.lower() != ".tflite":
+        if _kind(path) == CNN_KIND:
+            return CnnRainModel.load(path)
+        return RainModel.load(path)
+    stem = path.with_suffix("").name
+    for suffix in ("_int8", "_float16"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+    companions = [path.with_suffix(".json"), path.parent / f"{stem}.json"]
+    for companion in companions:
+        if companion.exists() and _kind(companion) == CNN_KIND:
+            return CnnRainModel.load(companion, tflite=path)
     threshold, period_ms, info = 0.5, 1000.0, {}
-    companion = path.with_suffix(".json")
-    if companion.exists():
-        try:
+    for companion in companions:
+        if companion.exists() and _kind(companion) == KIND:
             data = RainModel.load(companion)
             threshold, period_ms, info = data.threshold, data.period_ms, data.info
-        except ValueError:
-            pass
+            break
     try:
         return TfliteRainModel(path, threshold, period_ms, info)
     except (ValueError, RuntimeError) as error:
-        raise ValueError(f"rain model {path}: {error}") from error
+        raise ValueError(f"rain model {path}: {error} (a rain cnn needs its .json next to it)") from error
 
 
 # ------------------------------------------------------------------ training data
@@ -265,10 +300,13 @@ def _period_target(start: int, end: int, events, sections, rain_labels, min_shar
 def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: float = 250.0,
                     config: typing.Optional[RainConfig] = None, rain_labels: typing.Sequence[int] = (1,),
                     min_share: float = 0.05, min_mm_h: float = 0.01, whole: typing.Optional[bool] = None,
-                    max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None) -> list[dict]:
+                    max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None,
+                    image: typing.Optional[dict] = None) -> list[dict]:
     """The features and targets of overlapping periods of the recordings: [{file, start_s, end_s,
-    features, target (True / False), rain_mm_h (with sections)}]. Periods without a target are left out."""
+    features, target (True / False), rain_mm_h (with sections), image (with image: the input of the
+    rain cnn)}]. Periods without a target are left out."""
     from ..recordings import open_recording
+    from .rain_cnn import cnn_input
     from .window import EventWindow
 
     if step_ms <= 0 or period_ms <= 0 or period_ms % step_ms > 1e-6:
@@ -297,6 +335,8 @@ def collect_periods(paths: typing.Sequence, period_ms: float = 1000.0, step_ms: 
                 period = EventWindow(first.camera, first.start_t, last.end_t, first.width, first.height, events)
                 row = {"file": name, "start_s": first.start_t / 1e6, "end_s": last.end_t / 1e6,
                        "features": rain_features(period, config), "target": target}
+                if image is not None:
+                    row["image"] = cnn_input(period, **image)
                 if sections is not None and whole is None:
                     inside = np.flatnonzero((sections[:, 0] <= first.start_t) & (sections[:, 1] >= last.end_t))
                     row["rain_mm_h"] = float(sections[inside[0], 2])
@@ -341,7 +381,7 @@ def _by_intensity(rows: typing.Sequence[dict], predicted: np.ndarray) -> list[di
             for key, values in sorted(groups.items())]
 
 
-def evaluate_rain_model(model: typing.Optional[RainModel], rows: typing.Sequence[dict],
+def evaluate_rain_model(model, rows: typing.Sequence[dict],
                         config: typing.Optional[RainConfig] = None) -> dict:
     """Precision, recall, F1 and accuracy per period of the model (and of the thresholds of config,
     the rule-based detection, for comparison), and per rain intensity."""
@@ -349,8 +389,7 @@ def evaluate_rain_model(model: typing.Optional[RainModel], rows: typing.Sequence
     targets = np.array([row["target"] for row in rows], bool)
     result: dict = {}
     if model is not None:
-        probabilities = model.probabilities(np.stack([feature_vector(row["features"]) for row in rows])) if rows \
-            else np.zeros(0)
+        probabilities = model.row_probabilities(rows)
         predicted = probabilities >= model.threshold
         result["model"] = _counts(predicted, targets)
         result["model_by_intensity"] = _by_intensity(rows, predicted)
@@ -380,15 +419,24 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
                      rain: typing.Sequence = (), dry: typing.Sequence = (), period_ms: float = 1000.0,
                      step_ms: float = 250.0, config: typing.Optional[RainConfig] = None,
                      rain_labels: typing.Sequence[int] = (1,), min_share: float = 0.05, min_mm_h: float = 0.01,
-                     hidden: int = 16, epochs: int = 300, seed: int = 0, max_periods: typing.Optional[int] = None,
-                     say: typing.Optional[Say] = None) -> tuple[RainModel, dict]:
+                     hidden: int = 16, epochs: typing.Optional[int] = None, seed: int = 0,
+                     max_periods: typing.Optional[int] = None, say: typing.Optional[Say] = None,
+                     network: str = "mlp", image: typing.Optional[dict] = None, filters: int = 16,
+                     batch_size: int = 32, learning_rate: float = 1e-3):
     """Trains a rain model; returns it and the report (periods, validation of the model and of the
-    rule-based thresholds, per rain intensity)."""
+    rule-based thresholds, per rain intensity). network: "mlp" (the nine features, numpy; epochs
+    default 300) or "cnn" (images of the events, TensorFlow, see opennve.events.rain_cnn; epochs
+    default 20; image: width, height, slices, slice_ms; save the model with model.save(path))."""
     from ..workflows.tile_filter import fit_mlp
+    from .rain_cnn import image_settings, train_rain_cnn
 
+    if network not in ("mlp", "cnn"):
+        raise ValueError("network must be mlp or cnn")
     config = config or RainConfig()
+    image = image_settings(image) if network == "cnn" else None
+    epochs = epochs or (20 if network == "cnn" else 300)
     options = dict(period_ms=period_ms, step_ms=step_ms, config=config, rain_labels=list(rain_labels),
-                   min_share=min_share, min_mm_h=min_mm_h, max_periods=max_periods, say=say)
+                   min_share=min_share, min_mm_h=min_mm_h, max_periods=max_periods, say=say, image=image)
     rows = collect_periods(list(recordings), **options)
     rows += collect_periods(list(rain), whole=True, **options)
     rows += collect_periods(list(dry), whole=False, **options)
@@ -403,12 +451,17 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
     if say:
         say(f"training on {len(train_rows)} periods ({int(targets.sum())} rainy), "
             f"checking on {len(validation_rows)}")
-    vectors = np.stack([feature_vector(row["features"]) for row in train_rows])
-    mlp = fit_mlp(vectors, targets, hidden=hidden, epochs=epochs, seed=seed, batch_size=256, learning_rate=0.01)
-    model = RainModel(mean=mlp.mean, scale=mlp.scale, w1=mlp.w1, b1=mlp.b1, w2=mlp.w2, b2=mlp.b2, threshold=0.5,
-                      period_ms=period_ms)
+    if network == "cnn":
+        model = train_rain_cnn(train_rows, validation_rows, image, period_ms, epochs=epochs, batch_size=batch_size,
+                               filters=filters, learning_rate=learning_rate, seed=seed, say=say)
+    else:
+        vectors = np.stack([feature_vector(row["features"]) for row in train_rows])
+        mlp = fit_mlp(vectors, targets, hidden=hidden, epochs=epochs, seed=seed, batch_size=256, learning_rate=0.01)
+        model = RainModel(mean=mlp.mean, scale=mlp.scale, w1=mlp.w1, b1=mlp.b1, w2=mlp.w2, b2=mlp.b2, threshold=0.5,
+                          period_ms=period_ms)
     report = {
-        "trained": datetime.datetime.now().isoformat(timespec="seconds"),
+        "trained": datetime.datetime.now().isoformat(timespec="seconds"), "network": network,
+        "image": image, "filters": filters if network == "cnn" else None,
         "period_ms": period_ms, "step_ms": step_ms, "hidden": hidden, "epochs": epochs,
         "recordings": [os.fspath(path) for path in (*recordings, *rain, *dry)],
         "validation_recordings": [os.fspath(path) for path in (validation or [])],
@@ -416,7 +469,7 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
         "train_scores": evaluate_rain_model(model, train_rows, config)["model"],
         "validation": evaluate_rain_model(model, validation_rows, config) if validation_rows else None,
     }
-    model.info = {key: report[key] for key in ("trained", "period_ms", "step_ms", "recordings", "train")}
+    model.info = {key: report[key] for key in ("trained", "network", "period_ms", "step_ms", "recordings", "train")}
     if report["validation"]:
         model.info["validation"] = report["validation"]["model"]
     return model, report
@@ -424,8 +477,14 @@ def train_rain_model(recordings: typing.Sequence = (), validation: typing.Option
 
 def rain_report(report: dict) -> str:
     """The report of train_rain_model as text."""
+    if report.get("network") == "cnn":
+        image = report["image"]
+        network = (f"CNN on images of {image['width']} x {image['height']} with {image['slices']} slices of "
+                   f"{image['slice_ms']:g} ms, {report['filters']} filters, {report['epochs']} epochs")
+    else:
+        network = f"MLP with {report['hidden']} hidden units"
     lines = [f"openNVE rain model, {report['trained']}: periods of {report['period_ms']:g} ms, "
-             f"a new one every {report['step_ms']:g} ms, MLP with {report['hidden']} hidden units",
+             f"a new one every {report['step_ms']:g} ms, {network}",
              f"  trained on  {report['train']['periods']} periods ({report['train']['rainy']} rainy)"]
     validation = report.get("validation")
     where = "other recordings" if report.get("validation_recordings") else "the last 20 % of each recording"

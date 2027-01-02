@@ -42,7 +42,10 @@ steps, the tile threshold analysis.
   instead of dropping them. `opennve rain --model` checks a model on recordings. The model as
   TensorFlow Lite: `opennve rain-train` writes `rain.tflite` next to `rain.json` (with
   TensorFlow), `opennve rain-export` converts one; the step takes either.
-  `opennve.train_rain_model()`, `RainModel`, `load_rain_model()`.
+  `opennve rain-train --network cnn`: a small convolutional network on images of the events
+  (count and short time slices per period) for rain the features miss (storm, wind against moving
+  leaves); `.keras`, `.tflite`, `_int8.tflite` and `.json`, used by the step like the small model.
+  `opennve.train_rain_model()`, `RainModel`, `CnnRainModel`, `load_rain_model()`.
 - New architecture **`Small_HNet`**: full convolutions at full resolution as in the Small_UNet,
   separable convolutions in the deeper levels as in the Small_MNet (16 / 32 filters, 4 levels by
   default); about as fast as a Small_UNet with 8 filters on a CPU (`opennve train --network Small_HNet`).

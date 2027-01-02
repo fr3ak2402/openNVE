@@ -333,6 +333,7 @@ class RainMonitor:
         self.features: dict[str, dict] = {}  # last judged period per camera
         self.periods = 0
         self.changed: typing.Optional[tuple[bool, int, dict]] = None  # (raining, start_t, features) of the last change
+        self.current = None  # the period being judged (for a judge that looks at the events: the rain cnn)
 
     def _key(self, camera: str) -> str:
         return "" if self.scope == "all" else camera
@@ -358,7 +359,9 @@ class RainMonitor:
             period = EventWindow(camera, current[0], window.end_t, current[1], current[2], events)
             features = rain_features(period, self.config)
             before = self.raining(camera)
+            self.current = period
             now = self.detector.update(self._key(camera), features)
+            self.current = None
             self.features[camera] = features
             self.periods += 1
             if now != before:
