@@ -550,8 +550,8 @@ class RainStep(Step):
     opennve rain --rain rain.h5 --dry dry.h5. Kept blocks carry the last features in
     item.data["rain"]; the statistics count the dropped blocks (rain_blocks).
 
-    With a trained rain model (model: path of the .json from opennve rain-train, relative to the
-    workflows file) the model judges every period instead of the thresholds (min_... and
+    With a trained rain model (model: path of the .json or .tflite from opennve rain-train, relative
+    to the workflows file) the model judges every period instead of the thresholds (min_... and
     max_angle are then not used; the period is the model's, model_threshold overrides its
     threshold); the hysteresis stays. item.data["rain"]["probability"] holds its last probability.
     drop: false keeps rainy blocks too and only marks them (item.data["rain"]["raining"]), for
@@ -585,11 +585,11 @@ class RainStep(Step):
                                       or not 0 <= threshold <= 1):
             raise ValueError("step rain: model_threshold must be a number between 0 and 1")
         if self.params["model"] is not None:
-            from ...events.rain_model import RainModel
+            from ...events.rain_model import load_rain_model
 
             if not isinstance(self.params["model"], str) or not self.params["model"]:
-                raise ValueError("step rain: model must be the path of a rain model (.json)")
-            self.model = RainModel.load(self.context.path(self.params["model"]))
+                raise ValueError("step rain: model must be the path of a rain model (.json or .tflite)")
+            self.model = load_rain_model(self.context.path(self.params["model"]))
             settings["period_ms"] = self.model.period_ms
             limit = self.model.threshold if threshold is None else float(threshold)
 

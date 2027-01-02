@@ -129,7 +129,7 @@ def test_rain_commands(recordings, tmp_path, capsys):
     train, check = recordings
     output = tmp_path / "rain.json"
     assert main(["rain-train", str(train), "--validation", str(check), "--step-ms", "500", "--epochs", "100",
-                 "--output", str(output)]) == 0
+                 "--output", str(output), "--no-tflite"]) == 0
     text = capsys.readouterr().out
     assert "rain model" in text and "per rain intensity" in text and output.exists()
     assert main(["rain", str(check), "--model", str(output), "--json"]) == 0
@@ -137,3 +137,38 @@ def test_rain_commands(recordings, tmp_path, capsys):
     assert result["model"]["model"]["periods"] == 14 and result["model"]["model"]["f1"] > 0.8
     assert main(["rain-train"]) == 2
     assert main(["rain-train", str(tmp_path / "missing.h5")]) == 2
+
+
+def test_tflite(recordings, tmp_path, capsys):
+    pytest.importorskip("tensorflow")
+    from opennve.cli import main
+    from opennve.events.rain_model import TfliteRainModel, load_rain_model
+
+    train, check = recordings
+    model, _ = train_rain_model([train], step_ms=250, epochs=200)
+    json_path = model.save(tmp_path / "models" / "rain.json")
+    tflite = model.to_tflite(tmp_path / "models" / "rain.tflite")
+    loaded = load_rain_model(tflite)
+    assert isinstance(loaded, TfliteRainModel) and loaded.period_ms == model.period_ms
+    rows = collect_periods([check], period_ms=1000, step_ms=500)
+    vectors = np.stack([feature_vector(row["features"]) for row in rows])
+    assert np.allclose(loaded.probabilities(vectors), model.probabilities(vectors), atol=1e-5)
+    assert loaded.probability(rows[0]["features"]) == pytest.approx(model.probability(rows[0]["features"]), abs=1e-5)
+    # the step rain with the .tflite: the same decisions as with the .json
+    def run(path):
+        workflow = opennve.Workflow.from_steps("rain", [
+            {"type": "hdf5", "path": str(check), "block_ms": 500},
+            {"type": "rain", "model": str(path), "on_windows": 1, "off_windows": 1, "drop": False},
+            {"type": "collect"}])
+        workflow.run()
+        return [item.data["rain"]["raining"] for item in workflow.results]
+    assert run(tflite) == run(json_path)
+    # opennve rain-export, and rain-train writes the .tflite next to the .json
+    assert main(["rain-export", str(json_path), "--output", str(tmp_path / "exported.tflite")]) == 0
+    assert (tmp_path / "exported.tflite").exists() and "9 rain features" in capsys.readouterr().out
+    assert main(["rain-train", str(train), "--step-ms", "1000", "--epochs", "20",
+                 "--output", str(tmp_path / "trained.json")]) == 0
+    assert (tmp_path / "trained.tflite").exists()
+    assert main(["rain", str(check), "--model", str(tflite), "--json"]) == 0
+    with pytest.raises(ValueError, match="not found"):
+        load_rain_model(tmp_path / "missing.tflite")

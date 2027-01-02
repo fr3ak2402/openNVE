@@ -334,7 +334,15 @@ openNVE rain model: periods of 1000 ms, a new one every 250 ms, MLP with 16 hidd
 ```
 
 (simulated rain of the tests). Then in the workflow: `{"type": "rain", "model": "../models/rain.json"}`.
-`opennve.train_rain_model()` returns the model and the report.
+With TensorFlow installed it also writes the model as **TensorFlow Lite** next to it
+(`models/rain.tflite`: 9 rain features in, the probability of rain out, the normalization built
+in; `--no-tflite` leaves it out). `opennve.train_rain_model()` returns the model and the report.
+
+## `opennve rain-export <model.json> [--output model.tflite]`
+
+Writes a rain model as TensorFlow Lite, for instance one trained without TensorFlow. The step
+`rain` takes the `.tflite` as well (threshold and period from the `.json` of the same name);
+`opennve.load_rain_model(path)` loads either.
 
 ## `opennve network <model>`
 

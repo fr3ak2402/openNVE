@@ -206,7 +206,7 @@ The features need about a second of events, so the step collects the blocks of e
 | `period_ms` | `1000` | Length of the periods that are judged (blocks are collected into them) |
 | `on_windows`, `off_windows` | `2`, `3` | Rainy periods in a row that switch rain on, dry periods that switch it off |
 | `scope` | `"all"` | `all`: rain seen by one camera stops all cameras; `camera`: each camera on its own |
-| `model` | `null` | A trained rain model (`.json` from [`opennve rain-train`](cli.md#opennve-rain-train-recording---validation----output-modelsrainjson), relative to the workflows file): it judges every period instead of the thresholds (`min_…`, `max_angle` are not used, the period is the model's); the hysteresis stays |
+| `model` | `null` | A trained rain model (`.json` or `.tflite` from [`opennve rain-train`](cli.md#opennve-rain-train-recording---validation----output-modelsrainjson), relative to the workflows file): it judges every period instead of the thresholds (`min_…`, `max_angle` are not used, the period is the model's); the hysteresis stays |
 | `model_threshold` | `null` | Probability from which the model calls a period rainy (default: the model's, 0.5) |
 | `drop` | `true` | `false`: rainy blocks go on too, only marked (`item.data["rain"]["raining"]`, with a model also `["probability"]`), for instance to show rain live |
 | `slice_ms`, `max_slices`, `scale`, `max_shift`, `cell`, `cell_level`, `streak_elongation`, `streak_angle` | `10`, `24`, `2`, `12`, `16`, `0.25`, `2.5`, `20` | How the features are measured |

@@ -26,17 +26,27 @@ of time, so that overlapping periods are not on both sides).
     model.save("models/rain.json")
     # in a workflow: {"type": "rain", "model": "../models/rain.json"}
 
-Python: train_rain_model(...), RainModel.load(path).probability(features), evaluate_rain_model(...).
+The model can also be written as TensorFlow Lite (RainModel.to_tflite, opennve rain-export, or
+opennve rain-train writes it next to the .json): a network of 9 inputs, a dense layer (tanh) and
+one output (sigmoid), with the normalization of the features built into the first layer. The step
+rain and load_rain_model take the .tflite as well (threshold and period from the .json of the same
+name, if there is one).
+
+Python: train_rain_model(...), RainModel.load(path).probability(features), evaluate_rain_model(...),
+load_rain_model(path) (.json or .tflite).
 """
 
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import datetime
+import io
 import json
 import os
 import pathlib
+import threading
 import typing
 
 import numpy as np
@@ -117,6 +127,97 @@ class RainModel:
             return cls.from_dict(json.loads(pathlib.Path(path).read_text()))
         except (OSError, ValueError, KeyError) as error:
             raise ValueError(f"rain model {path}: {error}") from error
+
+    def to_keras(self):
+        """The same network as a Keras model: 9 features -> Dense (tanh) -> Dense (1, sigmoid), the
+        normalization of the features folded into the first layer."""
+        import keras
+        from keras import layers
+
+        w1 = (self.w1 / self.scale[:, None]).astype(np.float32)
+        b1 = (self.b1 - (self.mean / self.scale) @ self.w1).astype(np.float32)
+        inputs = keras.Input((len(MODEL_FEATURES),), name="rain_features")
+        hidden = layers.Dense(w1.shape[1], activation="tanh", name="hidden")(inputs)
+        outputs = layers.Dense(1, activation="sigmoid", name="rain")(hidden)
+        model = keras.Model(inputs, outputs, name="rain_model")
+        model.get_layer("hidden").set_weights([w1, b1])
+        model.get_layer("rain").set_weights([self.w2.reshape(-1, 1).astype(np.float32),
+                                             np.array([self.b2], np.float32)])
+        return model
+
+    def to_tflite(self, path) -> pathlib.Path:
+        """Writes the model as TensorFlow Lite (float32; needs TensorFlow)."""
+        import tensorflow as tf
+
+        path = pathlib.Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            converter = tf.lite.TFLiteConverter.from_keras_model(self.to_keras())
+            path.write_bytes(converter.convert())
+        return path
+
+
+class TfliteRainModel:
+    """A rain model as TensorFlow Lite (from RainModel.to_tflite): probability(features) as
+    RainModel; threshold and period_ms from the .json of the same name, if there is one."""
+
+    def __init__(self, path, threshold: float = 0.5, period_ms: float = 1000.0, info: typing.Optional[dict] = None):
+        try:
+            from ai_edge_litert.interpreter import Interpreter
+        except ImportError:  # TensorFlow alone
+            import tensorflow as tf
+
+            Interpreter = tf.lite.Interpreter
+        self.path = pathlib.Path(path)
+        self.threshold = threshold
+        self.period_ms = period_ms
+        self.info = info or {}
+        self._interpreter = Interpreter(model_path=str(self.path), num_threads=1)
+        self._input = self._interpreter.get_input_details()[0]
+        self._output = self._interpreter.get_output_details()[0]
+        if int(self._input["shape"][-1]) != len(MODEL_FEATURES):
+            raise ValueError(f"rain model {path}: {self._input['shape'][-1]} inputs, not the "
+                             f"{len(MODEL_FEATURES)} rain features")
+        self._rows = None
+        self._lock = threading.Lock()
+
+    def probabilities(self, vectors: np.ndarray) -> np.ndarray:
+        vectors = np.asarray(vectors, np.float32).reshape(-1, len(MODEL_FEATURES))
+        with self._lock:
+            if self._rows != len(vectors):
+                self._interpreter.resize_tensor_input(self._input["index"], [len(vectors), len(MODEL_FEATURES)])
+                self._interpreter.allocate_tensors()
+                self._rows = len(vectors)
+            self._interpreter.set_tensor(self._input["index"], vectors)
+            self._interpreter.invoke()
+            return np.array(self._interpreter.get_tensor(self._output["index"])).reshape(-1)
+
+    def probability(self, features: dict) -> float:
+        return float(self.probabilities(feature_vector(features)[None])[0])
+
+    def rainy(self, features: dict, threshold: typing.Optional[float] = None) -> bool:
+        return self.probability(features) >= (self.threshold if threshold is None else threshold)
+
+
+def load_rain_model(path):
+    """A RainModel (.json) or TfliteRainModel (.tflite); ValueError."""
+    path = pathlib.Path(path)
+    if path.suffix.lower() != ".tflite":
+        return RainModel.load(path)
+    if not path.exists():
+        raise ValueError(f"rain model {path}: not found")
+    threshold, period_ms, info = 0.5, 1000.0, {}
+    companion = path.with_suffix(".json")
+    if companion.exists():
+        try:
+            data = RainModel.load(companion)
+            threshold, period_ms, info = data.threshold, data.period_ms, data.info
+        except ValueError:
+            pass
+    try:
+        return TfliteRainModel(path, threshold, period_ms, info)
+    except (ValueError, RuntimeError) as error:
+        raise ValueError(f"rain model {path}: {error}") from error
 
 
 # ------------------------------------------------------------------ training data

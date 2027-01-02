@@ -460,10 +460,10 @@ def _rain(args) -> int:
     if rows.get("rain") and rows.get("dry"):
         result["suggested"] = suggest_thresholds(rows["rain"], rows["dry"])
     if args.model:
-        from .events.rain_model import RainModel, collect_periods, evaluate_rain_model
+        from .events.rain_model import collect_periods, evaluate_rain_model, load_rain_model
 
         try:
-            model = RainModel.load(args.model)
+            model = load_rain_model(args.model)
         except ValueError as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
@@ -558,13 +558,38 @@ def _rain_train(args) -> int:
         return 2
     saved = model.save(args.output)
     report["model"] = str(saved)
+    if not args.no_tflite:
+        try:
+            report["tflite"] = str(model.to_tflite(pathlib.Path(saved).with_suffix(".tflite")))
+        except ImportError:
+            report["tflite"] = None  # no TensorFlow: opennve rain-export later
     if args.json:
         print(json.dumps(report, indent=4))
         return 0
     print()
     print(rain_report(report))
     print(f"\n  model  {saved}")
+    if report.get("tflite"):
+        print(f"  tflite {report['tflite']}")
     print('  step   {"type": "rain", "model": "<path of the model, relative to the workflows file>"}')
+    return 0
+
+
+def _rain_export(args) -> int:
+    from .events.rain_model import RainModel
+
+    try:
+        model = RainModel.load(args.model)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    output = pathlib.Path(args.output or pathlib.Path(args.model).with_suffix(".tflite"))
+    try:
+        written = model.to_tflite(output)
+    except ImportError:
+        print("error: writing TensorFlow Lite needs TensorFlow (pip install tensorflow)", file=sys.stderr)
+        return 2
+    print(f"tflite {written} ({written.stat().st_size} bytes): 9 rain features in, probability of rain out")
     return 0
 
 
@@ -1203,8 +1228,20 @@ def main(argv=None) -> int:
     command.add_argument("--max-periods", type=int, help="at most this many periods per recording")
     command.add_argument("--seed", type=int, default=0)
     command.add_argument("--output", default="models/rain.json", help="model file (default models/rain.json)")
+    command.add_argument("--no-tflite", action="store_true",
+                         help="do not write the TensorFlow Lite model next to it (written if TensorFlow is installed)")
     command.add_argument("--json", action="store_true", help="output the report as JSON")
     command.set_defaults(function=_rain_train)
+
+    command = commands.add_parser(
+        "rain-export", help="write a rain model (.json from opennve rain-train) as TensorFlow Lite (.tflite)",
+        description="The network of the rain model as TensorFlow Lite: 9 rain features in, the probability of rain "
+                    "out (normalization built in). Needs TensorFlow.",
+        epilog="example: opennve rain-export models/rain.json   (writes models/rain.tflite)",
+    )
+    command.add_argument("model", help="the rain model (.json)")
+    command.add_argument("--output", help="the .tflite (default: next to the model)")
+    command.set_defaults(function=_rain_export)
 
     command = commands.add_parser(
         "transfer", help="copy trained weights into another network of the same layers and check them",
