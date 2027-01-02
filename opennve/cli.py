@@ -472,7 +472,8 @@ def _rain(args) -> int:
             if groups[name]:
                 try:
                     checked += collect_periods(groups[name], period_ms=model.period_ms, step_ms=model.period_ms,
-                                               config=config, whole=whole, max_periods=args.max_blocks)
+                                               config=config, whole=whole, max_periods=args.max_blocks,
+                                               image=getattr(model, "image", None))  # the rain cnn: its images
                 except ValueError:
                     pass  # recordings without sections or labels: no targets, no scores
         if checked:
@@ -1219,7 +1220,8 @@ def main(argv=None) -> int:
     command = commands.add_parser(
         "rain-train", help="train a rain model (small neural network) for the workflow step rain from labeled recordings",
         description="Learns from recordings which periods of events are rainy: the features of the step rain go "
-                    "through a small neural network (numpy, no TensorFlow). Rain per period from a table of sections "
+                    "through a small neural network (--network mlp: numpy, no TensorFlow), or images of the events "
+                    "through a small convolutional network (--network cnn: TensorFlow). Rain per period from a table of sections "
                     "in the recording (dataset abschnitte / sections with the rain in mm/h), else from event labels "
                     "(--labels, --min-share), else from whole recordings (--rain / --dry).",
         epilog="example: opennve rain-train data/rain1.h5 --validation data/rain2.h5 --output models/rain.json\n"

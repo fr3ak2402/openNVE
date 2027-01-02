@@ -219,4 +219,8 @@ def test_cnn(tmp_path, capsys):
     assert main(["rain-train", str(train), "--network", "cnn", "--image", "80x60", "--slices", "4", "--epochs", "2",
                  "--filters", "8", "--step-ms", "1000", "--output", str(tmp_path / "cli.json")]) == 0
     assert "int8" in capsys.readouterr().out and (tmp_path / "cli_int8.tflite").exists()
+    # opennve rain --model with the rain cnn
+    assert main(["rain", "--rain", str(check), "--dry", str(train), "--model", str(saved), "--max-blocks", "5",
+                 "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["model"]["model"]["periods"] == 10
     assert main(["rain-train", str(train), "--network", "cnn", "--image", "big"]) == 2

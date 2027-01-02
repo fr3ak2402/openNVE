@@ -105,6 +105,27 @@ def build_rain_cnn(height: int, width: int, channels: int, filters: int = 16):
     return keras.Model(inputs, outputs, name="rain_cnn")
 
 
+@contextlib.contextmanager
+def _quiet_native():
+    """Silences what TensorFlow's converter writes to stderr from C++ (file descriptor 2)."""
+    import os
+    import sys
+
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+    except (OSError, ValueError):
+        yield
+        return
+    try:
+        with open(os.devnull, "w") as devnull:
+            os.dup2(devnull.fileno(), 2)
+            yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+
+
 def _interpreter(path):
     try:
         from ai_edge_litert.interpreter import Interpreter
@@ -191,7 +212,7 @@ class CnnRainModel:
         path.parent.mkdir(parents=True, exist_ok=True)
         stem = path.with_suffix("")
         self.keras_model.save(stem.with_suffix(".keras"))
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), _quiet_native():
             converter = tf.lite.TFLiteConverter.from_keras_model(self.keras_model)
             stem.with_suffix(".tflite").write_bytes(converter.convert())
             files = {"keras": str(stem.with_suffix(".keras")), "tflite": str(stem.with_suffix(".tflite"))}
